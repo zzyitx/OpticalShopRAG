@@ -7,18 +7,18 @@ import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { promisify, TextDecoder } from 'node:util';
 
 const SOURCE_EXTENSIONS = new Set(['.js', '.ts', '.tsx', '.vue']);
 const SKIPPED_DIRECTORIES = new Set(['build', 'dist', 'generated', 'node_modules']);
-const BINARY_EXTENSIONS = new Set([
-  '.7z', '.avi', '.bmp', '.class', '.doc', '.docx', '.eot', '.exe', '.gif', '.gz', '.ico', '.jar', '.jpeg',
-  '.jpg', '.mov', '.mp3', '.mp4', '.otf', '.pdf', '.png', '.tar', '.ttf', '.webm', '.webp', '.woff', '.woff2',
-  '.xls', '.xlsx', '.zip'
-]);
-const MAX_TRACKED_FILE_SIZE = 5 * 1024 * 1024;
+const MAX_TRACKED_FILE_SIZE = 64 * 1024 * 1024;
+const ROLLING_HASH_BASE = 257;
 const KNOWN_EXPOSED_TOKENS = [
-  { hash: 'b236fb1c0133fd120f3b9794ee0a2da246c974696fa773c94c297736557f00a9', length: 21 }
+  {
+    hash: 'b236fb1c0133fd120f3b9794ee0a2da246c974696fa773c94c297736557f00a9',
+    length: 21,
+    rollingHash: 4069370570
+  }
 ];
 const KNOWN_EXPOSED_TOKEN_HASHES = new Set(KNOWN_EXPOSED_TOKENS.map(token => token.hash));
 const execFileAsync = promisify(execFile);
@@ -31,6 +31,148 @@ function addFinding(findings, file, rule, line) {
   if (!findings.some(finding => finding.file === file && finding.rule === rule && finding.line === line)) {
     findings.push({ file, rule, line });
   }
+}
+
+function calculateRollingHash(buffer) {
+  let hash = 0;
+  for (const byte of buffer) {
+    hash = (Math.imul(hash, ROLLING_HASH_BASE) + byte) >>> 0;
+  }
+  return hash;
+}
+
+function findRawTokenOffsets(content, knownTokens) {
+  const buffer = Buffer.isBuffer(content) ? content : Buffer.from(content);
+  const offsets = [];
+
+  for (const token of knownTokens) {
+    if (buffer.length < token.length) {
+      continue;
+    }
+
+    let rollingHash = calculateRollingHash(buffer.subarray(0, token.length));
+    let leadingPower = 1;
+    for (let index = 1; index < token.length; index += 1) {
+      leadingPower = Math.imul(leadingPower, ROLLING_HASH_BASE) >>> 0;
+    }
+
+    for (let offset = 0; offset <= buffer.length - token.length; offset += 1) {
+      if (token.rollingHash === undefined || rollingHash === token.rollingHash) {
+        const digest = createHash('sha256').update(buffer.subarray(offset, offset + token.length)).digest('hex');
+        if (digest === token.hash) {
+          offsets.push(offset);
+        }
+      }
+
+      if (offset < buffer.length - token.length) {
+        rollingHash = (rollingHash - Math.imul(buffer[offset], leadingPower)) >>> 0;
+        rollingHash = (Math.imul(rollingHash, ROLLING_HASH_BASE) + buffer[offset + token.length]) >>> 0;
+      }
+    }
+  }
+
+  return [...new Set(offsets)].sort((left, right) => left - right);
+}
+
+function byteOffsetToLine(buffer, offset) {
+  let line = 1;
+  for (let index = 0; index < offset; index += 1) {
+    if (buffer[index] === 10) {
+      line += 1;
+    }
+  }
+  return line;
+}
+
+function textOffsetToLine(source, offset) {
+  let line = 1;
+  for (let index = 0; index < offset; index += 1) {
+    if (source[index] === '\n') {
+      line += 1;
+    }
+  }
+  return line;
+}
+
+function decodeCommonText(buffer) {
+  if (buffer.includes(0)) {
+    return null;
+  }
+
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    return null;
+  }
+}
+
+function decodeJsString(raw) {
+  return raw
+    .replace(/\\(?:\r?\n)/gu, '')
+    .replace(/\\x([0-9a-f]{2})/giu, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\u([0-9a-f]{4})/giu, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\n/gu, '\n')
+    .replace(/\\r/gu, '\r')
+    .replace(/\\t/gu, '\t')
+    .replace(/\\(['"\\])/gu, '$1');
+}
+
+function inspectEncodedTokenOccurrences(source, file, knownTokens) {
+  const findings = [];
+
+  for (const match of source.matchAll(/[A-Za-z0-9+/]{16,}={0,2}/gu)) {
+    if (findRawTokenOffsets(Buffer.from(match[0], 'base64'), knownTokens).length > 0) {
+      addFinding(findings, file, 'known-exposed-token', textOffsetToLine(source, match.index));
+    }
+  }
+
+  for (const match of source.matchAll(/(?:%[0-9a-f]{2}){4,}/giu)) {
+    const decoded = Buffer.from(match[0].match(/[0-9a-f]{2}/giu).map(hex => Number.parseInt(hex, 16)));
+    if (findRawTokenOffsets(decoded, knownTokens).length > 0) {
+      addFinding(findings, file, 'known-exposed-token', textOffsetToLine(source, match.index));
+    }
+  }
+
+  const literals = [...source.matchAll(/(['"])((?:\\.|(?!\1)[^\\\r\n])*)\1/gu)];
+  let sequence = '';
+  let sequenceStart = 0;
+  let sequenceLength = 0;
+  let previousEnd = -1;
+
+  for (const literal of literals) {
+    const separator = previousEnd < 0 ? '' : source.slice(previousEnd, literal.index);
+    if (previousEnd >= 0 && /^\s*(?:\+\s*)?$/u.test(separator)) {
+      sequence += decodeJsString(literal[2]);
+      sequenceLength += 1;
+    } else {
+      sequence = decodeJsString(literal[2]);
+      sequenceStart = literal.index;
+      sequenceLength = 1;
+    }
+
+    if (sequenceLength >= 2 && findRawTokenOffsets(Buffer.from(sequence), knownTokens).length > 0) {
+      addFinding(findings, file, 'known-exposed-token', textOffsetToLine(source, sequenceStart));
+    }
+    previousEnd = literal.index + literal[0].length;
+  }
+
+  return findings;
+}
+
+function pathContainsKnownToken(file, knownTokens) {
+  const buffer = Buffer.from(file);
+  if (findRawTokenOffsets(buffer, knownTokens).length > 0) {
+    return true;
+  }
+  return inspectEncodedTokenOccurrences(file, file, knownTokens).length > 0;
+}
+
+function formatFinding(finding, knownTokens = KNOWN_EXPOSED_TOKENS) {
+  const unsafePath = /[\u0000-\u001f\u007f]/u.test(finding.file) || pathContainsKnownToken(finding.file, knownTokens);
+  const safeFile = unsafePath
+    ? `[redacted-path:${createHash('sha256').update(finding.file).digest('hex').slice(0, 12)}]`
+    : finding.file;
+  return `${safeFile}:${finding.line} [${finding.rule}]`;
 }
 
 function inspectSource(source, file, knownTokenHashes) {
@@ -62,26 +204,18 @@ function inspectSource(source, file, knownTokenHashes) {
   return findings;
 }
 
-function inspectKnownTokenOccurrences(source, file, knownTokens) {
+function inspectKnownTokenOccurrences(content, file, knownTokens) {
   const findings = [];
-  const candidatePattern = /[A-Za-z0-9._~+/=:-]+/gu;
+  const buffer = Buffer.isBuffer(content) ? content : Buffer.from(content);
 
-  source.split(/\r?\n/u).forEach((line, index) => {
-    for (const candidate of line.matchAll(candidatePattern)) {
-      for (const token of knownTokens) {
-        if (candidate[0].length < token.length) {
-          continue;
-        }
+  for (const offset of findRawTokenOffsets(buffer, knownTokens)) {
+    addFinding(findings, file, 'known-exposed-token', byteOffsetToLine(buffer, offset));
+  }
 
-        for (let offset = 0; offset <= candidate[0].length - token.length; offset += 1) {
-          const value = candidate[0].slice(offset, offset + token.length);
-          if (createHash('sha256').update(value).digest('hex') === token.hash) {
-            addFinding(findings, file, 'known-exposed-token', index + 1);
-          }
-        }
-      }
-    }
-  });
+  const source = decodeCommonText(buffer);
+  if (source !== null) {
+    findings.push(...inspectEncodedTokenOccurrences(source, file, knownTokens));
+  }
 
   return findings;
 }
@@ -131,19 +265,27 @@ async function scanSourceTree(sourceRoot, options = {}) {
   );
 }
 
-async function scanTrackedRepository(repositoryRoot, options = {}) {
-  const knownTokens = options.knownTokens ?? KNOWN_EXPOSED_TOKENS;
-  const findings = [];
-  let trackedFiles;
-
-  try {
-    const { stdout } = await execFileAsync('git', ['ls-files', '-z'], {
+async function listGitTrackedFiles(repositoryRoot) {
+  const { stdout } = await execFileAsync('git', ['ls-files', '-z'], {
       cwd: repositoryRoot,
       encoding: 'buffer',
       maxBuffer: 16 * 1024 * 1024,
       windowsHide: true
     });
-    trackedFiles = stdout.toString('utf8').split('\0').filter(Boolean);
+  return stdout.toString('utf8').split('\0').filter(Boolean);
+}
+
+async function scanTrackedRepository(repositoryRoot, options = {}) {
+  const knownTokens = options.knownTokens ?? KNOWN_EXPOSED_TOKENS;
+  const listTrackedFiles = options.listTrackedFiles ?? listGitTrackedFiles;
+  const statTrackedFile = options.statTrackedFile ?? stat;
+  const readTrackedFile = options.readTrackedFile ?? readFile;
+  const maxTrackedFileSize = options.maxTrackedFileSize ?? MAX_TRACKED_FILE_SIZE;
+  const findings = [];
+  let trackedFiles;
+
+  try {
+    trackedFiles = await listTrackedFiles(repositoryRoot);
   } catch {
     return [{ file: '.', rule: 'tracked-list-error', line: 1 }];
   }
@@ -151,22 +293,19 @@ async function scanTrackedRepository(repositoryRoot, options = {}) {
   for (const trackedFile of trackedFiles) {
     const filePath = path.join(repositoryRoot, trackedFile);
 
-    if (BINARY_EXTENSIONS.has(path.extname(trackedFile).toLowerCase())) {
-      continue;
+    if (pathContainsKnownToken(trackedFile, knownTokens)) {
+      addFinding(findings, trackedFile.replaceAll('\\', '/'), 'known-exposed-token', 1);
     }
 
     try {
-      const fileStat = await stat(filePath);
-      if (!fileStat.isFile() || fileStat.size > MAX_TRACKED_FILE_SIZE) {
+      const fileStat = await statTrackedFile(filePath);
+      if (!fileStat.isFile() || fileStat.size > maxTrackedFileSize) {
+        addFinding(findings, trackedFile.replaceAll('\\', '/'), 'scan-error', 1);
         continue;
       }
 
-      const content = await readFile(filePath);
-      if (content.subarray(0, 8192).includes(0)) {
-        continue;
-      }
-
-      findings.push(...inspectKnownTokenOccurrences(content.toString('utf8'), trackedFile.replaceAll('\\', '/'), knownTokens));
+      const content = await readTrackedFile(filePath);
+      findings.push(...inspectKnownTokenOccurrences(content, trackedFile.replaceAll('\\', '/'), knownTokens));
     } catch {
       addFinding(findings, trackedFile.replaceAll('\\', '/'), 'read-error', 1);
     }
@@ -182,6 +321,13 @@ async function runSelfTest() {
   const sourceRoot = path.join(temporaryRoot, 'src');
   const repositoryRoot = path.join(temporaryRoot, 'repository');
   const fakeKnownSecret = 'FAKE-KNOWN-LEAKED-TOKEN';
+  const fakeKnownHash = createHash('sha256').update(fakeKnownSecret).digest('hex');
+  const fakeKnownToken = {
+    hash: fakeKnownHash,
+    length: Buffer.byteLength(fakeKnownSecret),
+    rollingHash: calculateRollingHash(Buffer.from(fakeKnownSecret))
+  };
+  const percentEncodedSecret = [...Buffer.from(fakeKnownSecret)].map(byte => `%${byte.toString(16).padStart(2, '0')}`).join('');
 
   try {
     await mkdir(path.join(sourceRoot, 'nested'), { recursive: true });
@@ -212,15 +358,68 @@ async function runSelfTest() {
       path.join(repositoryRoot, 'docs', '说明.md'),
       `${fakeKnownSecret}\napifoxToken: 'documentation-example'\nAuthorization: 'Bearer DOCUMENTATION-EXAMPLE'\n`
     );
+    await writeFile(path.join(repositoryRoot, 'docs', 'base64.md'), Buffer.from(fakeKnownSecret).toString('base64'));
+    await writeFile(path.join(repositoryRoot, 'docs', 'percent.md'), percentEncodedSecret);
+    await writeFile(path.join(repositoryRoot, 'docs', 'concat.js'), "'FAKE-KNOWN-' +\n  'LEAKED-TOKEN'\n");
+    await writeFile(path.join(repositoryRoot, 'docs', 'adjacent.js'), "'FAKE-KNOWN-'\n  'LEAKED-TOKEN'\n");
+    await writeFile(
+      path.join(repositoryRoot, 'docs', 'binary.bin'),
+      Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(fakeKnownSecret), Buffer.from([0, 3])])
+    );
     await execFileAsync('git', ['init', '--quiet'], { cwd: repositoryRoot });
-    await execFileAsync('git', ['add', '--', 'docs/说明.md'], { cwd: repositoryRoot });
+    await execFileAsync('git', ['add', '--', 'docs'], { cwd: repositoryRoot });
 
     const trackedFindings = await scanTrackedRepository(repositoryRoot, {
-      knownTokens: [{ hash: createHash('sha256').update(fakeKnownSecret).digest('hex'), length: fakeKnownSecret.length }]
+      knownTokens: [fakeKnownToken]
     });
-    assert.deepEqual(trackedFindings, [
-      { file: 'docs/说明.md', rule: 'known-exposed-token', line: 1 }
-    ]);
+    assert.equal(trackedFindings.every(finding => finding.rule === 'known-exposed-token'), true);
+    assert.deepEqual(
+      trackedFindings.map(finding => finding.file).sort(),
+      [
+        'docs/adjacent.js',
+        'docs/base64.md',
+        'docs/binary.bin',
+        'docs/concat.js',
+        'docs/percent.md',
+        'docs/说明.md'
+      ].sort()
+    );
+
+    const largeFileFindings = await scanTrackedRepository(repositoryRoot, {
+      knownTokens: [fakeKnownToken],
+      listTrackedFiles: async () => ['oversized.bin'],
+      statTrackedFile: async () => ({ isFile: () => true, size: 5 }),
+      readTrackedFile: async () => Buffer.alloc(5),
+      maxTrackedFileSize: 4
+    });
+    assert.deepEqual(largeFileFindings, [{ file: 'oversized.bin', rule: 'scan-error', line: 1 }]);
+
+    const readFailureFindings = await scanTrackedRepository(repositoryRoot, {
+      listTrackedFiles: async () => ['unreadable.bin'],
+      statTrackedFile: async () => ({ isFile: () => true, size: 1 }),
+      readTrackedFile: async () => {
+        throw new Error('simulated read failure');
+      }
+    });
+    assert.deepEqual(readFailureFindings, [{ file: 'unreadable.bin', rule: 'read-error', line: 1 }]);
+
+    const gitFailureFindings = await scanTrackedRepository(repositoryRoot, {
+      listTrackedFiles: async () => {
+        throw new Error('simulated git failure');
+      }
+    });
+    assert.deepEqual(gitFailureFindings, [{ file: '.', rule: 'tracked-list-error', line: 1 }]);
+
+    const rawPathOutput = formatFinding(
+      { file: `docs/${fakeKnownSecret}.md`, rule: 'read-error', line: 1 },
+      [fakeKnownToken]
+    );
+    assert.equal(rawPathOutput.includes(fakeKnownSecret), false);
+    const encodedPathOutput = formatFinding(
+      { file: `docs/${percentEncodedSecret}.md`, rule: 'read-error', line: 1 },
+      [fakeKnownToken]
+    );
+    assert.equal(encodedPathOutput.includes(percentEncodedSecret), false);
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
   }
@@ -246,7 +445,7 @@ if (process.argv.includes('--self-test')) {
   if (findings.length > 0) {
     console.error('Browser secret check failed:');
     for (const finding of findings) {
-      console.error(`${finding.file}:${finding.line} [${finding.rule}]`);
+      console.error(formatFinding(finding));
     }
     process.exitCode = 1;
   } else {
