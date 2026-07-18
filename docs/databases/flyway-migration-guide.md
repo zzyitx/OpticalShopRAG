@@ -1,0 +1,79 @@
+# Flyway 数据库迁移指南
+
+## 适用范围
+
+PaiSmart 从 `V1__baseline_schema.sql` 开始由 Flyway 管理 MySQL 结构版本。该基线以当前 29 个生产 JPA 实体为准；`docs/databases/ddl.sql` 仅保留为历史参考，不是迁移来源，也不得被运行时执行。
+
+测试配置中的 H2 继续使用 `ddl-auto=create-drop` 且关闭 Flyway。H2 单元测试只能证明 Java 逻辑，不构成 MySQL DDL、Flyway 历史或生产迁移可用性的证据。
+
+## 环境变量
+
+运行迁移至少需要配置以下环境变量：
+
+| 环境变量 | 含义 | 推荐值或约束 |
+| --- | --- | --- |
+| `SPRING_DATASOURCE_URL` | 目标 MySQL JDBC URL | 必须明确目标库，生产执行前复核主机、端口和库名 |
+| `SPRING_DATASOURCE_USERNAME` | 数据库账号 | 使用具备所需 DDL 权限的专用账号 |
+| `SPRING_DATASOURCE_PASSWORD` | 数据库密码 | 仅通过密钥管理或运行环境注入，禁止提交到仓库 |
+| `SPRING_FLYWAY_ENABLED` | 是否启用 Flyway | 默认 `true` |
+| `SPRING_FLYWAY_BASELINE_ON_MIGRATE` | 非空旧库是否自动建立基线记录 | 默认 `true`，生产首次执行前仍须人工审计 |
+| `SPRING_FLYWAY_BASELINE_VERSION` | 旧库基线版本 | 固定为 `1` |
+| `SPRING_FLYWAY_VALIDATE_MIGRATION_NAMING` | 是否严格校验迁移命名 | 默认 `true` |
+| `SPRING_JPA_HIBERNATE_DDL_AUTO` | Hibernate 结构策略 | 非 dev 环境保持 `validate`；本地 dev 可显式使用 `update` |
+
+## 已有非空数据库建立基线
+
+`baseline-on-migrate=true` 的含义是：当目标 schema 已有业务表但尚无 `flyway_schema_history` 时，Flyway 会写入版本 `1` 的基线记录，并跳过 V1 的建表语句。它不会证明旧库结构已经与 V1 一致。
+
+首次接管已有数据库时必须按以下边界执行：
+
+1. 停止写流量，并完成可恢复的全库备份或存储快照。
+2. 核对 JDBC URL、当前数据库名、MySQL 版本和账号权限，禁止在未确认目标时运行。
+3. 将现有表、列、索引、唯一约束和外键与 V1 逐项比对；存在差异时先编写新的前向迁移，不得伪造一致性。
+4. 在生产数据副本或预发布环境运行一次应用启动迁移，并确认 Flyway 基线记录和 Hibernate `ddl-auto=validate` 均成功。
+5. 只有同一构建在预发布完成运行时验证后，才允许在生产窗口执行。
+
+## 全新数据库
+
+目标 schema 为空时，Flyway 会直接执行 `V1__baseline_schema.sql`，创建 29 张业务表，再写入 `flyway_schema_history`。应用随后由 Hibernate `ddl-auto=validate` 校验实体映射；任何缺表、缺列或类型不兼容都必须阻止启动。
+
+全新环境不得先用 Hibernate `update` 造表再补 Flyway 历史，否则无法证明 V1 可以独立重建当前结构。
+
+## 生产备份与回滚边界
+
+Flyway 迁移按前向版本执行，本项目不把自动 `undo` 当作生产回滚方案。生产发布前必须明确：
+
+- 备份或快照的创建时间、校验结果、保留位置和恢复负责人；
+- 应用停止写入的时间窗口；
+- 迁移失败时先停止新版本应用，再按数据库平台流程恢复快照或执行经审核的补偿迁移；
+- 数据恢复会覆盖备份时间点之后的写入，业务负责人必须接受该数据边界。
+
+禁止在故障现场临时修改已经发布的迁移文件。若迁移已在任何共享环境执行，后续修正必须新增更高版本的 `V2__...sql`、`V3__...sql` 等前向迁移；修改旧文件会造成 checksum 不一致并破坏审计链。
+
+## 验证 SQL
+
+连接目标库后先确认当前 schema，再执行：
+
+```sql
+SELECT DATABASE() AS current_schema;
+
+SELECT COUNT(*) AS business_table_count
+FROM information_schema.tables
+WHERE table_schema = DATABASE()
+  AND table_type = 'BASE TABLE'
+  AND table_name <> 'flyway_schema_history';
+
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = DATABASE()
+  AND table_type = 'BASE TABLE'
+ORDER BY table_name;
+
+SELECT installed_rank, version, description, type, script, checksum, installed_on, success
+FROM flyway_schema_history
+ORDER BY installed_rank;
+```
+
+全新数据库的预期结果是 29 张业务表加 `flyway_schema_history`，成功的版本记录为 `1`。已有非空数据库的版本 `1` 记录类型会显示为基线记录；这只说明版本接管完成，仍需保留结构比对证据。
+
+最后必须使用与发布相同的应用构建、配置和数据库连接启动一次，并在日志中确认 Flyway 完成且 Hibernate `ddl-auto=validate` 上下文成功。没有这一步运行时迁移验证，不得进入生产发布。

@@ -1,7 +1,8 @@
 spring:
   jpa:
     hibernate:
-      ddl-auto: update
+      # 生产环境只校验结构；任何变更必须通过已审核的 Flyway 迁移交付。
+      ddl-auto: validate
     show-sql: false
 
 admin:

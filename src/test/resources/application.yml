@@ -1,4 +1,7 @@
 spring:
+  # H2 单元测试不作为 MySQL 迁移证明，继续由 Hibernate 创建并清理隔离结构。
+  flyway:
+    enabled: false
   datasource:
     url: jdbc:h2:mem:paismart;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=false
     username: sa
