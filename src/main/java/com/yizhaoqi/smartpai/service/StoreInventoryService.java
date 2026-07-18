@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -36,6 +37,12 @@ public class StoreInventoryService {
     public static final int DEFAULT_LIST_SIZE = 20;
     public static final int MAX_LIST_SIZE = 100;
     private static final DateTimeFormatter ORDER_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final Comparator<StoreInboundItem> INBOUND_ITEM_LOCK_ORDER = Comparator
+            .comparing(StoreInboundItem::getProductSku)
+            .thenComparing(StoreInboundItem::getId, Comparator.nullsLast(Comparator.naturalOrder()));
+    private static final Comparator<StoreOutboundItem> OUTBOUND_ITEM_LOCK_ORDER = Comparator
+            .comparing(StoreOutboundItem::getProductSku)
+            .thenComparing(StoreOutboundItem::getId, Comparator.nullsLast(Comparator.naturalOrder()));
 
     private final StoreInventoryStockRepository stockRepository;
     private final StoreInventoryLedgerRepository ledgerRepository;
@@ -211,7 +218,11 @@ public class StoreInventoryService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        for (StoreInboundItem item : order.getItems()) {
+        // 跨单据统一按 SKU 升序、同 SKU 按明细 id（null 最后）加锁；排序副本不改变持久化明细的展示顺序。
+        List<StoreInboundItem> itemsInLockOrder = order.getItems().stream()
+                .sorted(INBOUND_ITEM_LOCK_ORDER)
+                .toList();
+        for (StoreInboundItem item : itemsInLockOrder) {
             validatePositiveQuantity(item.getQuantity());
             increaseStock(item, order.getOrderNo(), operator, now);
         }
@@ -234,7 +245,11 @@ public class StoreInventoryService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        for (StoreOutboundItem item : order.getItems()) {
+        // 跨单据统一按 SKU 升序、同 SKU 按明细 id（null 最后）加锁；排序副本不改变持久化明细的展示顺序。
+        List<StoreOutboundItem> itemsInLockOrder = order.getItems().stream()
+                .sorted(OUTBOUND_ITEM_LOCK_ORDER)
+                .toList();
+        for (StoreOutboundItem item : itemsInLockOrder) {
             validatePositiveQuantity(item.getQuantity());
             decreaseStock(item, order.getOrderNo(), operator, now);
         }

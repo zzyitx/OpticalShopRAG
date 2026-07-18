@@ -250,6 +250,25 @@ class FlywayBaselineCoverageTest {
     @Test
     void idempotencyMigrationMustAddNullableSourceItemBeforeUniqueIndex() throws IOException {
         String migration = readMigration(IDEMPOTENCY_MIGRATION_RESOURCE, "Flyway V2 库存流水幂等迁移");
+        assertIdempotencyMigrationContract(migration);
+    }
+
+    @Test
+    void idempotencyMigrationContractMustRejectDdlHiddenInComments() throws IOException {
+        String migration = readMigration(IDEMPOTENCY_MIGRATION_RESOURCE, "Flyway V2 库存流水幂等迁移");
+
+        assertThrows(AssertionError.class, () -> assertIdempotencyMigrationContract("/*\n" + migration + "\n*/"));
+    }
+
+    @Test
+    void idempotencyMigrationContractMustRejectUnexpectedThirdStatement() throws IOException {
+        String migration = readMigration(IDEMPOTENCY_MIGRATION_RESOURCE, "Flyway V2 库存流水幂等迁移");
+
+        assertThrows(AssertionError.class, () -> assertIdempotencyMigrationContract(
+                migration + "\nDROP TABLE `store_inventory_ledger`;"));
+    }
+
+    private void assertIdempotencyMigrationContract(String migration) {
         String addColumn = """
                 ALTER TABLE `store_inventory_ledger`
                     ADD COLUMN `source_item_id` BIGINT NULL COMMENT '触发本条流水的入库或出库明细主键；导入、调整等无明细来源时可为空';
@@ -260,16 +279,29 @@ class FlywayBaselineCoverageTest {
                         (`operation_source`, `source_item_id`);
                 """.trim();
 
-        int addColumnPosition = migration.indexOf(addColumn);
-        int addUniqueIndexPosition = migration.indexOf(addUniqueIndex);
-        assertTrue(addColumnPosition >= 0, "V2 必须先增加带业务注释的可空 BIGINT source_item_id");
-        assertTrue(addUniqueIndexPosition > addColumnPosition,
-                "V2 必须在 source_item_id 列存在后再增加 operation_source/source_item_id 唯一索引");
-        assertEquals(1, countMatches(Pattern.compile("(?i)ADD\\s+COLUMN\\s+`source_item_id`"), migration),
-                "V2 只能增加一次 source_item_id");
-        assertEquals(1, countMatches(Pattern.compile(
-                        "(?i)ADD\\s+UNIQUE\\s+INDEX\\s+`uk_store_inventory_ledger_operation_source_item`"), migration),
-                "V2 只能增加一次库存流水幂等唯一索引");
+        assertEquals(
+                List.of(normalizeSqlStatement(addColumn), normalizeSqlStatement(addUniqueIndex)),
+                executableSqlStatements(migration),
+                "V2 去除注释后必须严格且依次只包含增加 source_item_id 和增加幂等唯一索引两条语句"
+        );
+    }
+
+    private List<String> executableSqlStatements(String migration) {
+        String executableSql = migration
+                .replaceAll("(?s)/\\*.*?\\*/", " ")
+                .replaceAll("(?m)--[^\\r\\n]*$", " ")
+                .replaceAll("(?m)#[^\\r\\n]*$", " ");
+        List<String> statements = new ArrayList<>();
+        for (String statement : executableSql.split(";")) {
+            if (!statement.isBlank()) {
+                statements.add(normalizeSqlStatement(statement));
+            }
+        }
+        return List.copyOf(statements);
+    }
+
+    private String normalizeSqlStatement(String statement) {
+        return statement.replaceFirst(";\\s*$", "").trim().replaceAll("\\s+", " ");
     }
 
     @Test

@@ -14,13 +14,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.LongFunction;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,8 +74,11 @@ class StoreOrderLockRepositoryTest {
     private void assertWriteLockBlocks(Long orderId, LongFunction<Optional<?>> lockQuery) throws Exception {
         CountDownLatch firstLockAcquired = new CountDownLatch(1);
         CountDownLatch releaseFirstTransaction = new CountDownLatch(1);
-        CountDownLatch secondLockAttempted = new CountDownLatch(1);
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch secondTransactionReady = new CountDownLatch(1);
+        CountDownLatch startSecondLockCall = new CountDownLatch(1);
+        CountDownLatch secondLockInvocationEntered = new CountDownLatch(1);
+        ThreadPoolExecutor executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(2);
+        assertEquals(2, executor.prestartAllCoreThreads(), "锁测试必须先启动两个工作线程，避免把线程启动时间误判为数据库阻塞");
         Future<?> firstTransaction = null;
         Future<?> secondTransaction = null;
 
@@ -90,12 +94,19 @@ class StoreOrderLockRepositoryTest {
                     "第一事务未在限定时间内取得单据锁");
 
             secondTransaction = executor.submit(() -> inNewTransaction(() -> {
-                secondLockAttempted.countDown();
+                secondTransactionReady.countDown();
+                assertTrue(await(startSecondLockCall, START_TIMEOUT),
+                        "第二事务等待发起锁查询超时");
+                // 信号紧贴仓储代理调用；信号返回到方法调用之间仍存在无法完全消除的极小 JVM 调度窗口。
+                secondLockInvocationEntered.countDown();
                 assertTrue(lockQuery.apply(orderId).isPresent(), "第二事务必须在锁释放后读到同一单据");
                 return null;
             }));
-            assertTrue(secondLockAttempted.await(START_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS),
-                    "第二事务未在限定时间内发起锁查询");
+            assertTrue(secondTransactionReady.await(START_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS),
+                    "第二事务未在限定时间内进入事务回调");
+            startSecondLockCall.countDown();
+            assertTrue(secondLockInvocationEntered.await(START_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS),
+                    "第二事务未在限定时间内进入仓储锁查询调用");
 
             Future<?> blockedTransaction = secondTransaction;
             assertThrows(TimeoutException.class,
@@ -107,6 +118,7 @@ class StoreOrderLockRepositoryTest {
             secondTransaction.get(COMPLETION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
         } finally {
             releaseFirstTransaction.countDown();
+            startSecondLockCall.countDown();
             if (firstTransaction != null && !firstTransaction.isDone()) {
                 firstTransaction.cancel(true);
             }

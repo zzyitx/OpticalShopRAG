@@ -16,6 +16,7 @@ import com.yizhaoqi.smartpai.repository.StoreProductRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
@@ -24,6 +25,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -32,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -166,6 +170,69 @@ class StoreInventoryServiceTest {
         assertEquals(202L, ledgerCaptor.getValue().getSourceItemId());
         verify(outboundOrderRepository).findByIdForUpdate(2L);
         verify(outboundOrderRepository, never()).findById(any());
+    }
+
+    @Test
+    void shouldLockInboundStocksBySkuThenItemIdWithoutReorderingPersistedItems() {
+        StoreInboundOrder order = new StoreInboundOrder();
+        order.setId(5L);
+        order.setOrderNo("IN-LOCK-ORDER");
+        order.setStatus(StoreInboundOrder.InboundStatus.DRAFT);
+        order.setItems(new ArrayList<>());
+        order.getItems().add(inboundItem(30L, "SKU-B", 1));
+        order.getItems().add(inboundItem(null, "SKU-A", 1));
+        order.getItems().add(inboundItem(20L, "SKU-A", 1));
+        order.getItems().add(inboundItem(10L, "SKU-A", 1));
+
+        when(inboundOrderRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(order));
+        when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate(any(), eq(StoreInventoryService.DEFAULT_WAREHOUSE_CODE)))
+                .thenReturn(Optional.empty());
+        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.confirmInbound(5L, "admin");
+
+        InOrder stockLockOrder = inOrder(stockRepository);
+        stockLockOrder.verify(stockRepository, times(3))
+                .findByProductSkuAndWarehouseCodeForUpdate("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockLockOrder.verify(stockRepository)
+                .findByProductSkuAndWarehouseCodeForUpdate("SKU-B", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        ArgumentCaptor<StoreInventoryLedger> ledgerCaptor = ArgumentCaptor.forClass(StoreInventoryLedger.class);
+        verify(ledgerRepository, times(4)).save(ledgerCaptor.capture());
+        assertEquals(Arrays.asList(10L, 20L, null, 30L), ledgerCaptor.getAllValues().stream()
+                .map(StoreInventoryLedger::getSourceItemId)
+                .toList());
+        assertEquals(Arrays.asList(30L, null, 20L, 10L), order.getItems().stream()
+                .map(StoreInboundItem::getId)
+                .toList());
+    }
+
+    @Test
+    void shouldLockOutboundStocksBySkuWithoutReorderingPersistedItems() {
+        StoreOutboundOrder order = new StoreOutboundOrder();
+        order.setId(6L);
+        order.setOrderNo("OUT-LOCK-ORDER");
+        order.setStatus(StoreOutboundOrder.OutboundStatus.DRAFT);
+        order.setItems(new ArrayList<>());
+        order.getItems().add(outboundItem(202L, "SKU-B", 1));
+        order.getItems().add(outboundItem(201L, "SKU-A", 1));
+
+        when(outboundOrderRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(order));
+        when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
+                .thenReturn(Optional.of(stock("SKU-A", 5)));
+        when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("SKU-B", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
+                .thenReturn(Optional.of(stock("SKU-B", 5)));
+        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.confirmOutbound(6L, "admin");
+
+        InOrder stockLockOrder = inOrder(stockRepository);
+        stockLockOrder.verify(stockRepository)
+                .findByProductSkuAndWarehouseCodeForUpdate("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockLockOrder.verify(stockRepository)
+                .findByProductSkuAndWarehouseCodeForUpdate("SKU-B", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        assertEquals(List.of(202L, 201L), order.getItems().stream()
+                .map(StoreOutboundItem::getId)
+                .toList());
     }
 
     @Test
@@ -444,5 +511,33 @@ class StoreInventoryServiceTest {
         product.setName("测试商品");
         product.setStatus(StoreProduct.ProductStatus.ENABLED);
         return product;
+    }
+
+    private StoreInboundItem inboundItem(Long id, String sku, int quantity) {
+        StoreInboundItem item = new StoreInboundItem();
+        item.setId(id);
+        item.setProductSku(sku);
+        item.setProductNameSnapshot("测试商品");
+        item.setQuantity(quantity);
+        item.setUnitPrice(BigDecimal.ONE);
+        return item;
+    }
+
+    private StoreOutboundItem outboundItem(Long id, String sku, int quantity) {
+        StoreOutboundItem item = new StoreOutboundItem();
+        item.setId(id);
+        item.setProductSku(sku);
+        item.setProductNameSnapshot("测试商品");
+        item.setQuantity(quantity);
+        item.setUnitPrice(BigDecimal.ONE);
+        return item;
+    }
+
+    private StoreInventoryStock stock(String sku, int quantity) {
+        StoreInventoryStock stock = new StoreInventoryStock();
+        stock.setProductSku(sku);
+        stock.setWarehouseCode(StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stock.setCurrentQuantity(quantity);
+        return stock;
     }
 }
