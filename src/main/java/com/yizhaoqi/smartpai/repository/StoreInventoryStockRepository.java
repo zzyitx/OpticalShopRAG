@@ -5,6 +5,7 @@ import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -14,6 +15,20 @@ import java.util.Optional;
 public interface StoreInventoryStockRepository extends JpaRepository<StoreInventoryStock, Long> {
 
     Optional<StoreInventoryStock> findByProductSkuAndWarehouseCode(String productSku, String warehouseCode);
+
+    /**
+     * 原子补齐零库存行；唯一键已存在时不执行 UPDATE，避免覆盖权威库存、状态和审计时间。
+     */
+    @Modifying
+    @Query(value = """
+            INSERT IGNORE INTO store_inventory_stock (
+                product_sku, warehouse_code, current_quantity, available_quantity, safe_stock, status
+            ) VALUES (
+                :productSku, :warehouseCode, 0, 0, 0, 'OUT_OF_STOCK'
+            )
+            """, nativeQuery = true)
+    int ensureStockRowExists(@Param("productSku") String productSku,
+                             @Param("warehouseCode") String warehouseCode);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""

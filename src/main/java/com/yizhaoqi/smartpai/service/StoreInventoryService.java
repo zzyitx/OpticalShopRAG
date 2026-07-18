@@ -292,9 +292,12 @@ public class StoreInventoryService {
     }
 
     private void increaseStock(StoreInboundItem item, String orderNo, String operator, LocalDateTime now) {
+        // 先用唯一键原子补齐零库存行，再取得该行悲观锁；并发首次入库因此也在同一数据库行上串行。
+        stockRepository.ensureStockRowExists(item.getProductSku(), DEFAULT_WAREHOUSE_CODE);
         StoreInventoryStock stock = stockRepository
                 .findByProductSkuAndWarehouseCodeForUpdate(item.getProductSku(), DEFAULT_WAREHOUSE_CODE)
-                .orElseGet(() -> createEmptyStock(item.getProductSku()));
+                .orElseThrow(() -> new CustomException(
+                        "STORE_INVENTORY_STOCK_ENSURE_FAILED", HttpStatus.INTERNAL_SERVER_ERROR));
 
         // 先保存库存快照，再写对应流水，确保两类记录描述同一组变更前后数量。
         int before = safeQuantity(stock.getCurrentQuantity());
@@ -329,17 +332,6 @@ public class StoreInventoryService {
 
         writeLedger(item.getProductSku(), orderNo, item.getId(), before, -item.getQuantity(), after, operator, now,
                 StoreInventoryLedger.ChangeType.OUTBOUND, StoreInventoryLedger.OperationSource.OUTBOUND_ORDER);
-    }
-
-    private StoreInventoryStock createEmptyStock(String productSku) {
-        StoreInventoryStock stock = new StoreInventoryStock();
-        stock.setProductSku(productSku);
-        stock.setWarehouseCode(DEFAULT_WAREHOUSE_CODE);
-        stock.setCurrentQuantity(0);
-        stock.setAvailableQuantity(0);
-        stock.setSafeStock(0);
-        stock.setStatus(StoreInventoryStock.StockStatus.OUT_OF_STOCK);
-        return stock;
     }
 
     private void writeLedger(String productSku,

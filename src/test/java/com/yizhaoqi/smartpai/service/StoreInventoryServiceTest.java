@@ -118,16 +118,18 @@ class StoreInventoryServiceTest {
         item.setQuantity(5);
         item.setUnitPrice(new BigDecimal("120.00"));
         order.getItems().add(item);
+        StoreInventoryStock zeroStock = stock("FRAME-A123", 0);
 
         when(inboundOrderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("FRAME-A123", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
-                .thenReturn(Optional.empty());
+                .thenReturn(Optional.of(zeroStock));
         when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         StoreInventoryService.InboundOrderView view = service.confirmInbound(1L, "admin");
 
         assertEquals(StoreInboundOrder.InboundStatus.CONFIRMED, order.getStatus());
         assertEquals(StoreInboundOrder.InboundStatus.CONFIRMED, view.status());
+        assertEquals(5, zeroStock.getCurrentQuantity());
         verify(stockRepository).save(any(StoreInventoryStock.class));
         ArgumentCaptor<StoreInventoryLedger> ledgerCaptor = ArgumentCaptor.forClass(StoreInventoryLedger.class);
         verify(ledgerRepository).save(ledgerCaptor.capture());
@@ -183,18 +185,32 @@ class StoreInventoryServiceTest {
         order.getItems().add(inboundItem(null, "SKU-A", 1));
         order.getItems().add(inboundItem(20L, "SKU-A", 1));
         order.getItems().add(inboundItem(10L, "SKU-A", 1));
+        StoreInventoryStock stockA = stock("SKU-A", 0);
+        StoreInventoryStock stockB = stock("SKU-B", 0);
 
         when(inboundOrderRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(order));
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate(any(), eq(StoreInventoryService.DEFAULT_WAREHOUSE_CODE)))
-                .thenReturn(Optional.empty());
+                .thenAnswer(invocation -> Optional.of("SKU-A".equals(invocation.getArgument(0)) ? stockA : stockB));
         when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.confirmInbound(5L, "admin");
 
-        InOrder stockLockOrder = inOrder(stockRepository);
-        stockLockOrder.verify(stockRepository, times(3))
+        InOrder stockOperationOrder = inOrder(stockRepository);
+        stockOperationOrder.verify(stockRepository)
+                .ensureStockRowExists("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockOperationOrder.verify(stockRepository)
                 .findByProductSkuAndWarehouseCodeForUpdate("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
-        stockLockOrder.verify(stockRepository)
+        stockOperationOrder.verify(stockRepository)
+                .ensureStockRowExists("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockOperationOrder.verify(stockRepository)
+                .findByProductSkuAndWarehouseCodeForUpdate("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockOperationOrder.verify(stockRepository)
+                .ensureStockRowExists("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockOperationOrder.verify(stockRepository)
+                .findByProductSkuAndWarehouseCodeForUpdate("SKU-A", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockOperationOrder.verify(stockRepository)
+                .ensureStockRowExists("SKU-B", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockOperationOrder.verify(stockRepository)
                 .findByProductSkuAndWarehouseCodeForUpdate("SKU-B", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
         ArgumentCaptor<StoreInventoryLedger> ledgerCaptor = ArgumentCaptor.forClass(StoreInventoryLedger.class);
         verify(ledgerRepository, times(4)).save(ledgerCaptor.capture());
@@ -204,6 +220,33 @@ class StoreInventoryServiceTest {
         assertEquals(Arrays.asList(30L, null, 20L, 10L), order.getItems().stream()
                 .map(StoreInboundItem::getId)
                 .toList());
+        assertEquals(3, stockA.getCurrentQuantity());
+        assertEquals(1, stockB.getCurrentQuantity());
+    }
+
+    @Test
+    void shouldEnsureZeroStockRowBeforeLockingFirstInbound() {
+        StoreInboundOrder order = new StoreInboundOrder();
+        order.setId(7L);
+        order.setOrderNo("IN-FIRST-STOCK");
+        order.setStatus(StoreInboundOrder.InboundStatus.DRAFT);
+        order.setItems(new ArrayList<>(List.of(inboundItem(701L, "SKU-NEW", 2))));
+        StoreInventoryStock zeroStock = stock("SKU-NEW", 0);
+
+        when(inboundOrderRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(order));
+        when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate(
+                "SKU-NEW", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
+                .thenReturn(Optional.of(zeroStock));
+        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.confirmInbound(7L, "admin");
+
+        InOrder stockOperationOrder = inOrder(stockRepository);
+        stockOperationOrder.verify(stockRepository)
+                .ensureStockRowExists("SKU-NEW", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stockOperationOrder.verify(stockRepository)
+                .findByProductSkuAndWarehouseCodeForUpdate("SKU-NEW", StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        assertEquals(2, zeroStock.getCurrentQuantity());
     }
 
     @Test
