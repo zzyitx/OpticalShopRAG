@@ -15,6 +15,7 @@ import com.yizhaoqi.smartpai.repository.StoreOutboundOrderRepository;
 import com.yizhaoqi.smartpai.repository.StoreProductRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
@@ -107,13 +108,14 @@ class StoreInventoryServiceTest {
         order.setItems(new ArrayList<>());
 
         StoreInboundItem item = new StoreInboundItem();
+        item.setId(101L);
         item.setProductSku("FRAME-A123");
         item.setProductNameSnapshot("儿童防蓝光镜框 A123");
         item.setQuantity(5);
         item.setUnitPrice(new BigDecimal("120.00"));
         order.getItems().add(item);
 
-        when(inboundOrderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(inboundOrderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("FRAME-A123", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
                 .thenReturn(Optional.empty());
         when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -123,7 +125,47 @@ class StoreInventoryServiceTest {
         assertEquals(StoreInboundOrder.InboundStatus.CONFIRMED, order.getStatus());
         assertEquals(StoreInboundOrder.InboundStatus.CONFIRMED, view.status());
         verify(stockRepository).save(any(StoreInventoryStock.class));
-        verify(ledgerRepository).save(any());
+        ArgumentCaptor<StoreInventoryLedger> ledgerCaptor = ArgumentCaptor.forClass(StoreInventoryLedger.class);
+        verify(ledgerRepository).save(ledgerCaptor.capture());
+        assertEquals(101L, ledgerCaptor.getValue().getSourceItemId());
+        verify(inboundOrderRepository).findByIdForUpdate(1L);
+        verify(inboundOrderRepository, never()).findById(any());
+    }
+
+    @Test
+    void shouldDecreaseStockAndWriteItemSourceWhenConfirmingOutboundOrder() {
+        StoreOutboundOrder order = new StoreOutboundOrder();
+        order.setId(2L);
+        order.setOrderNo("OUT-001");
+        order.setStatus(StoreOutboundOrder.OutboundStatus.DRAFT);
+        order.setItems(new ArrayList<>());
+
+        StoreOutboundItem item = new StoreOutboundItem();
+        item.setId(202L);
+        item.setProductSku("FRAME-A123");
+        item.setProductNameSnapshot("儿童防蓝光镜框 A123");
+        item.setQuantity(2);
+        item.setUnitPrice(new BigDecimal("399.00"));
+        order.getItems().add(item);
+
+        StoreInventoryStock stock = new StoreInventoryStock();
+        stock.setProductSku("FRAME-A123");
+        stock.setWarehouseCode(StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
+        stock.setCurrentQuantity(5);
+
+        when(outboundOrderRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(order));
+        when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("FRAME-A123", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
+                .thenReturn(Optional.of(stock));
+        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        StoreInventoryService.OutboundOrderView view = service.confirmOutbound(2L, "admin");
+
+        assertEquals(StoreOutboundOrder.OutboundStatus.CONFIRMED, view.status());
+        ArgumentCaptor<StoreInventoryLedger> ledgerCaptor = ArgumentCaptor.forClass(StoreInventoryLedger.class);
+        verify(ledgerRepository).save(ledgerCaptor.capture());
+        assertEquals(202L, ledgerCaptor.getValue().getSourceItemId());
+        verify(outboundOrderRepository).findByIdForUpdate(2L);
+        verify(outboundOrderRepository, never()).findById(any());
     }
 
     @Test
@@ -146,7 +188,7 @@ class StoreInventoryServiceTest {
         stock.setWarehouseCode(StoreInventoryService.DEFAULT_WAREHOUSE_CODE);
         stock.setCurrentQuantity(2);
 
-        when(outboundOrderRepository.findById(2L)).thenReturn(Optional.of(order));
+        when(outboundOrderRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(order));
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("FRAME-A123", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
                 .thenReturn(Optional.of(stock));
 
@@ -157,6 +199,8 @@ class StoreInventoryServiceTest {
         assertEquals("STORE_INVENTORY_NOT_ENOUGH", exception.getMessage());
         verify(stockRepository, never()).save(any());
         verify(ledgerRepository, never()).save(any());
+        verify(outboundOrderRepository).findByIdForUpdate(2L);
+        verify(outboundOrderRepository, never()).findById(any());
     }
 
     @Test
@@ -165,7 +209,7 @@ class StoreInventoryServiceTest {
         order.setId(3L);
         order.setOrderNo("IN-003");
         order.setStatus(StoreInboundOrder.InboundStatus.DRAFT);
-        when(inboundOrderRepository.findById(3L)).thenReturn(Optional.of(order));
+        when(inboundOrderRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(order));
         when(inboundOrderRepository.save(any(StoreInboundOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         StoreInventoryService.InboundOrderView view = service.cancelInbound(3L, "admin");
@@ -173,6 +217,26 @@ class StoreInventoryServiceTest {
         assertEquals(StoreInboundOrder.InboundStatus.CANCELLED, view.status());
         verify(stockRepository, never()).save(any());
         verify(ledgerRepository, never()).save(any());
+        verify(inboundOrderRepository).findByIdForUpdate(3L);
+        verify(inboundOrderRepository, never()).findById(any());
+    }
+
+    @Test
+    void shouldCancelDraftOutboundAfterLockingOrderWithoutChangingStock() {
+        StoreOutboundOrder order = new StoreOutboundOrder();
+        order.setId(4L);
+        order.setOrderNo("OUT-004");
+        order.setStatus(StoreOutboundOrder.OutboundStatus.DRAFT);
+        when(outboundOrderRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(order));
+        when(outboundOrderRepository.save(any(StoreOutboundOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        StoreInventoryService.OutboundOrderView view = service.cancelOutbound(4L, "admin");
+
+        assertEquals(StoreOutboundOrder.OutboundStatus.CANCELLED, view.status());
+        verify(stockRepository, never()).save(any());
+        verify(ledgerRepository, never()).save(any());
+        verify(outboundOrderRepository).findByIdForUpdate(4L);
+        verify(outboundOrderRepository, never()).findById(any());
     }
 
     @Test

@@ -9,6 +9,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.Data;
 import org.hibernate.annotations.Comment;
 
@@ -25,6 +26,12 @@ import java.time.LocalDateTime;
         indexes = {
                 @Index(name = "idx_store_inventory_ledger_sku", columnList = "product_sku"),
                 @Index(name = "idx_store_inventory_ledger_order_no", columnList = "business_order_no")
+        },
+        uniqueConstraints = {
+                @UniqueConstraint(
+                        name = "uk_store_inventory_ledger_operation_source_item",
+                        columnNames = {"operation_source", "source_item_id"}
+                )
         }
 )
 public class StoreInventoryLedger {
@@ -86,6 +93,11 @@ public class StoreInventoryLedger {
     @Column(nullable = false, length = 32)
     @Comment("操作来源：INBOUND_ORDER 入库单，OUTBOUND_ORDER 出库单，SALES_BILL 账单，IMPORT 导入，SYSTEM 系统")
     private OperationSource operationSource;
+
+    /** 触发本条流水的入库或出库明细主键；导入、调整等无明细来源时可为空。 */
+    @Column(name = "source_item_id")
+    @Comment("触发本条流水的入库或出库明细主键；导入、调整等无明细来源时可为空")
+    private Long sourceItemId;
 
     /** 库存流水备注，记录额外业务说明。 */
     @Column(length = 512)

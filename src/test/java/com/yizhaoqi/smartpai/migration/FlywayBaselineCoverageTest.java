@@ -28,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class FlywayBaselineCoverageTest {
 
     private static final String MIGRATION_RESOURCE = "db/migration/V1__baseline_schema.sql";
+    private static final String IDEMPOTENCY_MIGRATION_RESOURCE =
+            "db/migration/V2__store_inventory_ledger_idempotency.sql";
     private static final int EXPECTED_COLUMN_COUNT = 281;
     private static final int EXPECTED_TABLE_COMMENT_COUNT = 29;
     private static final int EXPECTED_COLUMN_COMMENT_COUNT = 281;
@@ -243,6 +245,31 @@ class FlywayBaselineCoverageTest {
     @Test
     void baselineMustDefineEveryCurrentEntityTableExactlyOnceWithComments() throws IOException {
         assertSchemaContract(readMigration());
+    }
+
+    @Test
+    void idempotencyMigrationMustAddNullableSourceItemBeforeUniqueIndex() throws IOException {
+        String migration = readMigration(IDEMPOTENCY_MIGRATION_RESOURCE, "Flyway V2 库存流水幂等迁移");
+        String addColumn = """
+                ALTER TABLE `store_inventory_ledger`
+                    ADD COLUMN `source_item_id` BIGINT NULL COMMENT '触发本条流水的入库或出库明细主键；导入、调整等无明细来源时可为空';
+                """.trim();
+        String addUniqueIndex = """
+                ALTER TABLE `store_inventory_ledger`
+                    ADD UNIQUE INDEX `uk_store_inventory_ledger_operation_source_item`
+                        (`operation_source`, `source_item_id`);
+                """.trim();
+
+        int addColumnPosition = migration.indexOf(addColumn);
+        int addUniqueIndexPosition = migration.indexOf(addUniqueIndex);
+        assertTrue(addColumnPosition >= 0, "V2 必须先增加带业务注释的可空 BIGINT source_item_id");
+        assertTrue(addUniqueIndexPosition > addColumnPosition,
+                "V2 必须在 source_item_id 列存在后再增加 operation_source/source_item_id 唯一索引");
+        assertEquals(1, countMatches(Pattern.compile("(?i)ADD\\s+COLUMN\\s+`source_item_id`"), migration),
+                "V2 只能增加一次 source_item_id");
+        assertEquals(1, countMatches(Pattern.compile(
+                        "(?i)ADD\\s+UNIQUE\\s+INDEX\\s+`uk_store_inventory_ledger_operation_source_item`"), migration),
+                "V2 只能增加一次库存流水幂等唯一索引");
     }
 
     @Test
@@ -547,12 +574,17 @@ class FlywayBaselineCoverageTest {
     }
 
     private String readMigration() throws IOException {
+        String migration = readMigration(MIGRATION_RESOURCE, "Flyway V1 基线资源");
+        assertTrue(migration.contains("CREATE TABLE"), "Flyway V1 必须包含建表语句");
+        return migration;
+    }
+
+    private String readMigration(String resource, String description) throws IOException {
         InputStream input = Thread.currentThread().getContextClassLoader()
-                .getResourceAsStream(MIGRATION_RESOURCE);
-        assertNotNull(input, () -> "缺少 Flyway 基线资源: " + MIGRATION_RESOURCE);
+                .getResourceAsStream(resource);
+        assertNotNull(input, () -> "缺少" + description + ": " + resource);
         try (input) {
             String sql = new String(input.readAllBytes(), StandardCharsets.UTF_8);
-            assertTrue(sql.contains("CREATE TABLE"), "Flyway V1 必须包含建表语句");
             return sql;
         }
     }

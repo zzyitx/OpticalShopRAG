@@ -203,7 +203,8 @@ public class StoreInventoryService {
 
     @Transactional
     public InboundOrderView confirmInbound(Long orderId, String operator) {
-        StoreInboundOrder order = inboundOrderRepository.findById(orderId)
+        // 锁顺序固定为“单据 → 各 SKU 库存”：先锁单据并校验状态，再逐项取得库存行锁。
+        StoreInboundOrder order = inboundOrderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new CustomException("STORE_INBOUND_ORDER_NOT_FOUND", HttpStatus.NOT_FOUND));
         if (order.getStatus() != StoreInboundOrder.InboundStatus.DRAFT) {
             throw new CustomException("STORE_INBOUND_ORDER_NOT_CONFIRMABLE", HttpStatus.CONFLICT);
@@ -225,7 +226,8 @@ public class StoreInventoryService {
 
     @Transactional
     public OutboundOrderView confirmOutbound(Long orderId, String operator) {
-        StoreOutboundOrder order = outboundOrderRepository.findById(orderId)
+        // 锁顺序固定为“单据 → 各 SKU 库存”：先锁单据并校验状态，再逐项取得库存行锁。
+        StoreOutboundOrder order = outboundOrderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new CustomException("STORE_OUTBOUND_ORDER_NOT_FOUND", HttpStatus.NOT_FOUND));
         if (order.getStatus() != StoreOutboundOrder.OutboundStatus.DRAFT) {
             throw new CustomException("STORE_OUTBOUND_ORDER_NOT_CONFIRMABLE", HttpStatus.CONFLICT);
@@ -247,7 +249,8 @@ public class StoreInventoryService {
 
     @Transactional
     public InboundOrderView cancelInbound(Long orderId, String operator) {
-        StoreInboundOrder order = inboundOrderRepository.findById(orderId)
+        // 与确认路径保持“单据 → 各 SKU 库存”的锁顺序；草稿取消只锁单据，不触碰库存。
+        StoreInboundOrder order = inboundOrderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new CustomException("STORE_INBOUND_ORDER_NOT_FOUND", HttpStatus.NOT_FOUND));
         if (order.getStatus() != StoreInboundOrder.InboundStatus.DRAFT) {
             throw new CustomException("STORE_INBOUND_ORDER_NOT_CANCELLABLE", HttpStatus.CONFLICT);
@@ -261,7 +264,8 @@ public class StoreInventoryService {
 
     @Transactional
     public OutboundOrderView cancelOutbound(Long orderId, String operator) {
-        StoreOutboundOrder order = outboundOrderRepository.findById(orderId)
+        // 与确认路径保持“单据 → 各 SKU 库存”的锁顺序；草稿取消只锁单据，不触碰库存。
+        StoreOutboundOrder order = outboundOrderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new CustomException("STORE_OUTBOUND_ORDER_NOT_FOUND", HttpStatus.NOT_FOUND));
         if (order.getStatus() != StoreOutboundOrder.OutboundStatus.DRAFT) {
             throw new CustomException("STORE_OUTBOUND_ORDER_NOT_CANCELLABLE", HttpStatus.CONFLICT);
@@ -286,7 +290,7 @@ public class StoreInventoryService {
         stock.setStatus(resolveStatus(after, stock.getSafeStock()));
         stockRepository.save(stock);
 
-        writeLedger(item.getProductSku(), orderNo, before, item.getQuantity(), after, operator, now,
+        writeLedger(item.getProductSku(), orderNo, item.getId(), before, item.getQuantity(), after, operator, now,
                 StoreInventoryLedger.ChangeType.INBOUND, StoreInventoryLedger.OperationSource.INBOUND_ORDER);
     }
 
@@ -308,7 +312,7 @@ public class StoreInventoryService {
         stock.setStatus(resolveStatus(after, stock.getSafeStock()));
         stockRepository.save(stock);
 
-        writeLedger(item.getProductSku(), orderNo, before, -item.getQuantity(), after, operator, now,
+        writeLedger(item.getProductSku(), orderNo, item.getId(), before, -item.getQuantity(), after, operator, now,
                 StoreInventoryLedger.ChangeType.OUTBOUND, StoreInventoryLedger.OperationSource.OUTBOUND_ORDER);
     }
 
@@ -325,6 +329,7 @@ public class StoreInventoryService {
 
     private void writeLedger(String productSku,
                              String orderNo,
+                             Long sourceItemId,
                              int before,
                              int change,
                              int after,
@@ -344,6 +349,7 @@ public class StoreInventoryService {
         ledger.setOperator(operator);
         ledger.setOperatedAt(now);
         ledger.setOperationSource(source);
+        ledger.setSourceItemId(sourceItemId);
         ledgerRepository.save(ledger);
     }
 
