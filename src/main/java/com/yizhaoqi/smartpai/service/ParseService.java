@@ -35,6 +35,8 @@ public class ParseService {
     private static final Logger logger = LoggerFactory.getLogger(ParseService.class);
     private static final String PDF_PARSER_LITEPARSE = "liteparse";
     private static final Pattern LITEPARSE_PAGE_FOOTER_PATTERN = Pattern.compile("(?i)^No\\.\\s*\\d+\\s*/\\s*\\d+%?$");
+    private static final Pattern LITEPARSE_QUERY_TOKEN_PATTERN =
+            Pattern.compile("(?i)([?&]token=)[^&#\\s]*");
 
     @Autowired
     private DocumentVectorRepository documentVectorRepository;
@@ -591,7 +593,10 @@ public class ParseService {
             if (i > 0 && "--password".equals(command.get(i - 1))) {
                 masked.add("******");
             } else {
-                masked.add(arg);
+                // 仅修改日志副本，实际传给 LiteParse 的命令仍保留完整 callback token。
+                masked.add(arg == null
+                        ? null
+                        : LITEPARSE_QUERY_TOKEN_PATTERN.matcher(arg).replaceAll("$1******"));
             }
         }
         return masked;

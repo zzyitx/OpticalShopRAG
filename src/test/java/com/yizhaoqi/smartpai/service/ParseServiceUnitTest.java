@@ -252,6 +252,43 @@ class ParseServiceUnitTest {
     }
 
     @Test
+    void testMaskLiteParseCommand_MasksCallbackTokenAtFirstQueryParameter() throws Exception {
+        String secret = "sensitive%2Bcallback%3Dvalue";
+        String url = "http://127.0.0.1:8081/api/v1/internal/ocr/liteparse?token="
+                + secret + "&language=zh";
+
+        List<String> masked = maskLiteParseCommand(List.of("lit", "--ocr-server-url", url));
+
+        assertFalse(masked.toString().contains(secret));
+        assertEquals(
+                "http://127.0.0.1:8081/api/v1/internal/ocr/liteparse?token=******&language=zh",
+                masked.get(2));
+    }
+
+    @Test
+    void testMaskLiteParseCommand_MasksCaseInsensitiveTokenInMiddleOfQuery() throws Exception {
+        String secret = "another%2Fsecret%26value";
+        String url = "http://127.0.0.1:8081/api/v1/internal/ocr/liteparse?language=zh&TOKEN="
+                + secret + "&dpi=300";
+
+        List<String> masked = maskLiteParseCommand(List.of("lit", "--ocr-server-url", url));
+
+        assertFalse(masked.toString().contains(secret));
+        assertEquals(
+                "http://127.0.0.1:8081/api/v1/internal/ocr/liteparse?language=zh&TOKEN=******&dpi=300",
+                masked.get(2));
+    }
+
+    @Test
+    void testMaskLiteParseCommand_LeavesUrlWithoutTokenUnchanged() throws Exception {
+        String url = "http://127.0.0.1:8081/api/v1/internal/ocr/liteparse?language=zh&dpi=300";
+
+        List<String> masked = maskLiteParseCommand(List.of("lit", "--ocr-server-url", url));
+
+        assertEquals(url, masked.get(2));
+    }
+
+    @Test
     void testNormalizeLiteParseText_CleansChineseOcrSpacingAndPageFooter() throws Exception {
         String text = """
                 哥们 明年
@@ -383,5 +420,12 @@ class ParseServiceUnitTest {
         Method method = ParseService.class.getDeclaredMethod("normalizeLiteParseText", String.class);
         method.setAccessible(true);
         return (String) method.invoke(parseService, text);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> maskLiteParseCommand(List<String> command) throws Exception {
+        Method method = ParseService.class.getDeclaredMethod("maskLiteParseCommand", List.class);
+        method.setAccessible(true);
+        return (List<String>) method.invoke(parseService, command);
     }
 }
