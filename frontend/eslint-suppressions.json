@@ -1,0 +1,141 @@
+{
+  "packages/axios/src/index.ts": {
+    "prefer-const": {
+      "count": 1
+    },
+    "@typescript-eslint/no-shadow": {
+      "count": 1
+    }
+  },
+  "playwright-kb-column.spec.ts": {
+    "sort-imports": {
+      "count": 1
+    },
+    "n/prefer-global/process": {
+      "count": 1
+    },
+    "unicorn/prefer-dom-node-text-content": {
+      "count": 1
+    }
+  },
+  "src/components/custom/file-preview.vue": {
+    "@typescript-eslint/no-unused-vars": {
+      "count": 1
+    },
+    "complexity": {
+      "count": 1
+    },
+    "no-implicit-coercion": {
+      "count": 4
+    },
+    "prefer-template": {
+      "count": 6
+    }
+  },
+  "src/components/custom/pdf-document-viewer.vue": {
+    "import/order": {
+      "count": 2
+    },
+    "no-void": {
+      "count": 7
+    },
+    "no-plusplus": {
+      "count": 1
+    },
+    "no-continue": {
+      "count": 5
+    },
+    "no-await-in-loop": {
+      "count": 3
+    },
+    "@typescript-eslint/no-unused-vars": {
+      "count": 1
+    },
+    "no-unsafe-finally": {
+      "count": 1
+    },
+    "complexity": {
+      "count": 2
+    },
+    "max-params": {
+      "count": 2
+    },
+    "no-useless-escape": {
+      "count": 2
+    }
+  },
+  "src/typings/vue-markdown-shiki-dist.d.ts": {
+    "@typescript-eslint/no-empty-object-type": {
+      "count": 2
+    }
+  },
+  "src/views/chat/modules/chat-message.vue": {
+    "no-useless-escape": {
+      "count": 1
+    },
+    "no-continue": {
+      "count": 2
+    },
+    "unicorn/prefer-number-properties": {
+      "count": 2
+    },
+    "max-params": {
+      "count": 2
+    },
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/views/chat/modules/reference-preview-page.vue": {
+    "complexity": {
+      "count": 1
+    },
+    "no-void": {
+      "count": 1
+    }
+  },
+  "src/views/personal-center/index.vue": {
+    "sort-imports": {
+      "count": 1
+    },
+    "@typescript-eslint/no-use-before-define": {
+      "count": 1
+    }
+  },
+  "src/views/recharge/index.vue": {
+    "sort-imports": {
+      "count": 3
+    },
+    "@typescript-eslint/no-unused-vars": {
+      "count": 1
+    },
+    "vue/no-useless-v-bind": {
+      "count": 1
+    }
+  },
+  "src/views/recharge-manage/index.vue": {
+    "sort-imports": {
+      "count": 2
+    },
+    "import/order": {
+      "count": 1
+    },
+    "complexity": {
+      "count": 1
+    },
+    "@typescript-eslint/no-shadow": {
+      "count": 1
+    },
+    "prefer-template": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unused-vars": {
+      "count": 1
+    }
+  },
+  "src/views/store/index.vue": {
+    "no-nested-ternary": {
+      "count": 1
+    }
+  }
+}

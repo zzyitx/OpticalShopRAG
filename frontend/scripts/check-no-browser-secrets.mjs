@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { promisify, TextDecoder } from 'node:util';
+import { TextDecoder, promisify } from 'node:util';
 
 const SOURCE_EXTENSIONS = new Set(['.js', '.ts', '.tsx', '.vue']);
 const SKIPPED_DIRECTORIES = new Set(['build', 'dist', 'generated', 'node_modules']);
 const MAX_TRACKED_FILE_SIZE = 64 * 1024 * 1024;
 const ROLLING_HASH_BASE = 257;
+const UINT32_MODULUS = 2 ** 32;
 const KNOWN_EXPOSED_TOKENS = [
   {
     hash: 'b236fb1c0133fd120f3b9794ee0a2da246c974696fa773c94c297736557f00a9',
@@ -27,18 +30,36 @@ function toRelativePath(reportRoot, filePath) {
   return path.relative(reportRoot, filePath).replaceAll('\\', '/');
 }
 
-function addFinding(findings, file, rule, line) {
+function addFinding(findings, { file, rule, line }) {
   if (!findings.some(finding => finding.file === file && finding.rule === rule && finding.line === line)) {
     findings.push({ file, rule, line });
   }
 }
 
+function toUnsigned32(value) {
+  return ((value % UINT32_MODULUS) + UINT32_MODULUS) % UINT32_MODULUS;
+}
+
 function calculateRollingHash(buffer) {
   let hash = 0;
   for (const byte of buffer) {
-    hash = (Math.imul(hash, ROLLING_HASH_BASE) + byte) >>> 0;
+    hash = toUnsigned32(Math.imul(hash, ROLLING_HASH_BASE) + byte);
   }
   return hash;
+}
+
+async function forEachSequential(items, callback) {
+  await items.reduce((previous, item) => previous.then(() => callback(item)), Promise.resolve());
+}
+
+function matchesKnownToken({ buffer, token, offset, rollingHash }) {
+  if (token.rollingHash !== undefined && rollingHash !== token.rollingHash) {
+    return false;
+  }
+  const digest = createHash('sha256')
+    .update(buffer.subarray(offset, offset + token.length))
+    .digest('hex');
+  return digest === token.hash;
 }
 
 function findRawTokenOffsets(content, knownTokens) {
@@ -46,27 +67,22 @@ function findRawTokenOffsets(content, knownTokens) {
   const offsets = [];
 
   for (const token of knownTokens) {
-    if (buffer.length < token.length) {
-      continue;
-    }
-
-    let rollingHash = calculateRollingHash(buffer.subarray(0, token.length));
-    let leadingPower = 1;
-    for (let index = 1; index < token.length; index += 1) {
-      leadingPower = Math.imul(leadingPower, ROLLING_HASH_BASE) >>> 0;
-    }
-
-    for (let offset = 0; offset <= buffer.length - token.length; offset += 1) {
-      if (token.rollingHash === undefined || rollingHash === token.rollingHash) {
-        const digest = createHash('sha256').update(buffer.subarray(offset, offset + token.length)).digest('hex');
-        if (digest === token.hash) {
-          offsets.push(offset);
-        }
+    if (buffer.length >= token.length) {
+      let rollingHash = calculateRollingHash(buffer.subarray(0, token.length));
+      let leadingPower = 1;
+      for (let index = 1; index < token.length; index += 1) {
+        leadingPower = toUnsigned32(Math.imul(leadingPower, ROLLING_HASH_BASE));
       }
 
-      if (offset < buffer.length - token.length) {
-        rollingHash = (rollingHash - Math.imul(buffer[offset], leadingPower)) >>> 0;
-        rollingHash = (Math.imul(rollingHash, ROLLING_HASH_BASE) + buffer[offset + token.length]) >>> 0;
+      for (let offset = 0; offset <= buffer.length - token.length; offset += 1) {
+        if (matchesKnownToken({ buffer, token, offset, rollingHash })) {
+          offsets.push(offset);
+        }
+
+        if (offset < buffer.length - token.length) {
+          rollingHash = toUnsigned32(rollingHash - Math.imul(buffer[offset], leadingPower));
+          rollingHash = toUnsigned32(Math.imul(rollingHash, ROLLING_HASH_BASE) + buffer[offset + token.length]);
+        }
       }
     }
   }
@@ -122,14 +138,14 @@ function inspectEncodedTokenOccurrences(source, file, knownTokens) {
 
   for (const match of source.matchAll(/[A-Za-z0-9+/]{16,}={0,2}/gu)) {
     if (findRawTokenOffsets(Buffer.from(match[0], 'base64'), knownTokens).length > 0) {
-      addFinding(findings, file, 'known-exposed-token', textOffsetToLine(source, match.index));
+      addFinding(findings, { file, rule: 'known-exposed-token', line: textOffsetToLine(source, match.index) });
     }
   }
 
   for (const match of source.matchAll(/(?:%[0-9a-f]{2}){4,}/giu)) {
     const decoded = Buffer.from(match[0].match(/[0-9a-f]{2}/giu).map(hex => Number.parseInt(hex, 16)));
     if (findRawTokenOffsets(decoded, knownTokens).length > 0) {
-      addFinding(findings, file, 'known-exposed-token', textOffsetToLine(source, match.index));
+      addFinding(findings, { file, rule: 'known-exposed-token', line: textOffsetToLine(source, match.index) });
     }
   }
 
@@ -151,7 +167,7 @@ function inspectEncodedTokenOccurrences(source, file, knownTokens) {
     }
 
     if (sequenceLength >= 2 && findRawTokenOffsets(Buffer.from(sequence), knownTokens).length > 0) {
-      addFinding(findings, file, 'known-exposed-token', textOffsetToLine(source, sequenceStart));
+      addFinding(findings, { file, rule: 'known-exposed-token', line: textOffsetToLine(source, sequenceStart) });
     }
     previousEnd = literal.index + literal[0].length;
   }
@@ -168,7 +184,11 @@ function pathContainsKnownToken(file, knownTokens) {
 }
 
 function formatFinding(finding, knownTokens = KNOWN_EXPOSED_TOKENS) {
-  const unsafePath = /[\u0000-\u001f\u007f]/u.test(finding.file) || pathContainsKnownToken(finding.file, knownTokens);
+  const hasControlCharacter = [...finding.file].some(character => {
+    const codePoint = character.codePointAt(0);
+    return codePoint !== undefined && (codePoint <= 0x1f || codePoint === 0x7f);
+  });
+  const unsafePath = hasControlCharacter || pathContainsKnownToken(finding.file, knownTokens);
   const safeFile = unsafePath
     ? `[redacted-path:${createHash('sha256').update(finding.file).digest('hex').slice(0, 12)}]`
     : finding.file;
@@ -183,20 +203,20 @@ function inspectSource(source, file, knownTokenHashes) {
     const lineNumber = index + 1;
 
     if (/\bapifoxtoken\b/iu.test(line)) {
-      addFinding(findings, file, 'apifox-token-identifier', lineNumber);
+      addFinding(findings, { file, rule: 'apifox-token-identifier', line: lineNumber });
     }
 
     const bearerConstant =
       /(?:(?:['"]?authorization['"]?)|(?:\[\s*['"]authorization['"]\s*\]))\s*(?::|=)\s*(['"`])bearer[ \t]+(?!\$\{)[^'"`\r\n$\\]+\1/giu;
     if (bearerConstant.test(line)) {
-      addFinding(findings, file, 'hardcoded-authorization-bearer', lineNumber);
+      addFinding(findings, { file, rule: 'hardcoded-authorization-bearer', line: lineNumber });
     }
 
     const stringLiteral = /(['"`])([^'"`\r\n]*)\1/gu;
     for (const match of line.matchAll(stringLiteral)) {
       const digest = createHash('sha256').update(match[2]).digest('hex');
       if (knownTokenHashes.has(digest)) {
-        addFinding(findings, file, 'known-exposed-token', lineNumber);
+        addFinding(findings, { file, rule: 'known-exposed-token', line: lineNumber });
       }
     }
   });
@@ -209,7 +229,7 @@ function inspectKnownTokenOccurrences(content, file, knownTokens) {
   const buffer = Buffer.isBuffer(content) ? content : Buffer.from(content);
 
   for (const offset of findRawTokenOffsets(buffer, knownTokens)) {
-    addFinding(findings, file, 'known-exposed-token', byteOffsetToLine(buffer, offset));
+    addFinding(findings, { file, rule: 'known-exposed-token', line: byteOffsetToLine(buffer, offset) });
   }
 
   const source = decodeCommonText(buffer);
@@ -231,47 +251,43 @@ async function scanSourceTree(sourceRoot, options = {}) {
     try {
       entries = await readdir(directory, { withFileTypes: true });
     } catch {
-      addFinding(findings, toRelativePath(reportRoot, directory), 'read-error', 1);
+      addFinding(findings, { file: toRelativePath(reportRoot, directory), rule: 'read-error', line: 1 });
       return;
     }
 
-    for (const entry of entries) {
+    await forEachSequential(entries, async entry => {
       const entryPath = path.join(directory, entry.name);
 
       if (entry.isDirectory()) {
         if (!SKIPPED_DIRECTORIES.has(entry.name.toLowerCase())) {
           await visit(entryPath);
         }
-        continue;
+      } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+        const relativeFile = toRelativePath(reportRoot, entryPath);
+        try {
+          const source = await readFile(entryPath, 'utf8');
+          findings.push(...inspectSource(source, relativeFile, knownTokenHashes));
+        } catch {
+          addFinding(findings, { file: relativeFile, rule: 'read-error', line: 1 });
+        }
       }
-
-      if (!entry.isFile() || !SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
-        continue;
-      }
-
-      const relativeFile = toRelativePath(reportRoot, entryPath);
-      try {
-        const source = await readFile(entryPath, 'utf8');
-        findings.push(...inspectSource(source, relativeFile, knownTokenHashes));
-      } catch {
-        addFinding(findings, relativeFile, 'read-error', 1);
-      }
-    }
+    });
   }
 
   await visit(sourceRoot);
-  return findings.sort((left, right) =>
-    left.file.localeCompare(right.file) || left.line - right.line || left.rule.localeCompare(right.rule)
+  return findings.sort(
+    (left, right) =>
+      left.file.localeCompare(right.file) || left.line - right.line || left.rule.localeCompare(right.rule)
   );
 }
 
 async function listGitTrackedFiles(repositoryRoot) {
   const { stdout } = await execFileAsync('git', ['ls-files', '-z'], {
-      cwd: repositoryRoot,
-      encoding: 'buffer',
-      maxBuffer: 16 * 1024 * 1024,
-      windowsHide: true
-    });
+    cwd: repositoryRoot,
+    encoding: 'buffer',
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true
+  });
   return stdout.toString('utf8').split('\0').filter(Boolean);
 }
 
@@ -290,29 +306,30 @@ async function scanTrackedRepository(repositoryRoot, options = {}) {
     return [{ file: '.', rule: 'tracked-list-error', line: 1 }];
   }
 
-  for (const trackedFile of trackedFiles) {
+  await forEachSequential(trackedFiles, async trackedFile => {
     const filePath = path.join(repositoryRoot, trackedFile);
+    const reportFile = trackedFile.replaceAll('\\', '/');
 
     if (pathContainsKnownToken(trackedFile, knownTokens)) {
-      addFinding(findings, trackedFile.replaceAll('\\', '/'), 'known-exposed-token', 1);
+      addFinding(findings, { file: reportFile, rule: 'known-exposed-token', line: 1 });
     }
 
     try {
       const fileStat = await statTrackedFile(filePath);
       if (!fileStat.isFile() || fileStat.size > maxTrackedFileSize) {
-        addFinding(findings, trackedFile.replaceAll('\\', '/'), 'scan-error', 1);
-        continue;
+        addFinding(findings, { file: reportFile, rule: 'scan-error', line: 1 });
+      } else {
+        const content = await readTrackedFile(filePath);
+        findings.push(...inspectKnownTokenOccurrences(content, reportFile, knownTokens));
       }
-
-      const content = await readTrackedFile(filePath);
-      findings.push(...inspectKnownTokenOccurrences(content, trackedFile.replaceAll('\\', '/'), knownTokens));
     } catch {
-      addFinding(findings, trackedFile.replaceAll('\\', '/'), 'read-error', 1);
+      addFinding(findings, { file: reportFile, rule: 'read-error', line: 1 });
     }
-  }
+  });
 
-  return findings.sort((left, right) =>
-    left.file.localeCompare(right.file) || left.line - right.line || left.rule.localeCompare(right.rule)
+  return findings.sort(
+    (left, right) =>
+      left.file.localeCompare(right.file) || left.line - right.line || left.rule.localeCompare(right.rule)
   );
 }
 
@@ -327,7 +344,9 @@ async function runSelfTest() {
     length: Buffer.byteLength(fakeKnownSecret),
     rollingHash: calculateRollingHash(Buffer.from(fakeKnownSecret))
   };
-  const percentEncodedSecret = [...Buffer.from(fakeKnownSecret)].map(byte => `%${byte.toString(16).padStart(2, '0')}`).join('');
+  const percentEncodedSecret = [...Buffer.from(fakeKnownSecret)]
+    .map(byte => `%${byte.toString(16).padStart(2, '0')}`)
+    .join('');
 
   try {
     await mkdir(path.join(sourceRoot, 'nested'), { recursive: true });
@@ -339,7 +358,7 @@ async function runSelfTest() {
     );
     await writeFile(
       path.join(sourceRoot, 'dynamic.ts'),
-      'const headers = { Authorization: `Bearer ${sessionToken}` };\n'
+      ['const headers = { Authorization: `Bearer $', '{sessionToken}` };\n'].join('')
     );
 
     const findings = await scanSourceTree(sourceRoot, {
@@ -347,11 +366,15 @@ async function runSelfTest() {
       reportRoot: temporaryRoot
     });
 
-    assert.deepEqual(
-      findings.map(finding => finding.rule).sort(),
-      ['apifox-token-identifier', 'hardcoded-authorization-bearer', 'known-exposed-token']
+    assert.deepEqual(findings.map(finding => finding.rule).sort(), [
+      'apifox-token-identifier',
+      'hardcoded-authorization-bearer',
+      'known-exposed-token'
+    ]);
+    assert.equal(
+      findings.some(finding => finding.file.endsWith('dynamic.ts')),
+      false
     );
-    assert.equal(findings.some(finding => finding.file.endsWith('dynamic.ts')), false);
 
     await mkdir(path.join(repositoryRoot, 'docs'), { recursive: true });
     await writeFile(
@@ -372,7 +395,10 @@ async function runSelfTest() {
     const trackedFindings = await scanTrackedRepository(repositoryRoot, {
       knownTokens: [fakeKnownToken]
     });
-    assert.equal(trackedFindings.every(finding => finding.rule === 'known-exposed-token'), true);
+    assert.equal(
+      trackedFindings.every(finding => finding.rule === 'known-exposed-token'),
+      true
+    );
     assert.deepEqual(
       trackedFindings.map(finding => finding.file).sort(),
       [
@@ -410,15 +436,13 @@ async function runSelfTest() {
     });
     assert.deepEqual(gitFailureFindings, [{ file: '.', rule: 'tracked-list-error', line: 1 }]);
 
-    const rawPathOutput = formatFinding(
-      { file: `docs/${fakeKnownSecret}.md`, rule: 'read-error', line: 1 },
-      [fakeKnownToken]
-    );
+    const rawPathOutput = formatFinding({ file: `docs/${fakeKnownSecret}.md`, rule: 'read-error', line: 1 }, [
+      fakeKnownToken
+    ]);
     assert.equal(rawPathOutput.includes(fakeKnownSecret), false);
-    const encodedPathOutput = formatFinding(
-      { file: `docs/${percentEncodedSecret}.md`, rule: 'read-error', line: 1 },
-      [fakeKnownToken]
-    );
+    const encodedPathOutput = formatFinding({ file: `docs/${percentEncodedSecret}.md`, rule: 'read-error', line: 1 }, [
+      fakeKnownToken
+    ]);
     assert.equal(encodedPathOutput.includes(percentEncodedSecret), false);
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
@@ -436,10 +460,11 @@ if (process.argv.includes('--self-test')) {
   const trackedFindings = await scanTrackedRepository(repositoryRoot);
   const findings = [];
   for (const finding of [...sourceFindings, ...trackedFindings]) {
-    addFinding(findings, finding.file, finding.rule, finding.line);
+    addFinding(findings, finding);
   }
-  findings.sort((left, right) =>
-    left.file.localeCompare(right.file) || left.line - right.line || left.rule.localeCompare(right.rule)
+  findings.sort(
+    (left, right) =>
+      left.file.localeCompare(right.file) || left.line - right.line || left.rule.localeCompare(right.rule)
   );
 
   if (findings.length > 0) {
