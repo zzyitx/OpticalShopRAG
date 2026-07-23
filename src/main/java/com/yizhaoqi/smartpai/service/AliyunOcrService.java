@@ -16,7 +16,8 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.ByteArrayInputStream;
-import java.util.Objects;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 @Service
 public class AliyunOcrService {
@@ -67,6 +68,9 @@ public class AliyunOcrService {
         this.connectTimeoutMillis = connectTimeoutMillis;
         this.readTimeoutMillis = readTimeoutMillis;
         this.callbackToken = callbackToken;
+        if (enabled && !StringUtils.hasText(callbackToken)) {
+            throw new IllegalStateException("Aliyun OCR callback token is required when OCR is enabled");
+        }
     }
 
     public JsonNode recognize(byte[] imageBytes) {
@@ -129,11 +133,17 @@ public class AliyunOcrService {
     }
 
     public boolean isCallbackTokenRequired() {
-        return StringUtils.hasText(callbackToken);
+        return enabled && StringUtils.hasText(callbackToken);
     }
 
     public void verifyCallbackToken(String token) {
-        if (StringUtils.hasText(callbackToken) && !Objects.equals(callbackToken, token)) {
+        if (!enabled) {
+            return;
+        }
+
+        byte[] expected = callbackToken.getBytes(StandardCharsets.UTF_8);
+        byte[] actual = token == null ? new byte[0] : token.getBytes(StandardCharsets.UTF_8);
+        if (!MessageDigest.isEqual(expected, actual)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid OCR callback token");
         }
     }

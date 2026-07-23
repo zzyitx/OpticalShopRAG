@@ -136,6 +136,7 @@ file:
 
 aliyun:
   ocr:
+    # 启用 Aliyun OCR 时必须通过 ALIYUN_OCR_CALLBACK_TOKEN 提供回调秘密，秘密不得写入仓库。
     enabled: ${ALIYUN_OCR_ENABLED:false}
     endpoint: ${ALIYUN_OCR_ENDPOINT:ocr-api.cn-hangzhou.aliyuncs.com}
     access-key-id: ${ALIYUN_OCR_ACCESS_KEY_ID:${ALIBABA_CLOUD_ACCESS_KEY_ID:}}

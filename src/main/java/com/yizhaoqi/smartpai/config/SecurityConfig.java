@@ -1,5 +1,7 @@
 package com.yizhaoqi.smartpai.config;
 
+import com.yizhaoqi.smartpai.security.InternalOcrAuthorizationManager;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +32,9 @@ public class SecurityConfig {
     @Autowired
     private OrgTagAuthorizationFilter orgTagAuthorizationFilter;
 
+    @Autowired
+    private InternalOcrAuthorizationManager internalOcrAuthorizationManager;
+
     /**
      * 配置SecurityFilterChain bean的方法
      * 该方法主要用于配置应用的安全规则，包括哪些请求需要授权、CSRF保护的启用或禁用、会话管理策略等
@@ -53,8 +58,8 @@ public class SecurityConfig {
                             .requestMatchers("/api/v1/users/register", "/api/v1/users/login").permitAll()
                             // 允许测试接口
                             .requestMatchers("/api/v1/test/**").permitAll()
-                            // LiteParse OCR 回调接口：可通过 aliyun.ocr.callback-token 进行轻量校验
-                            .requestMatchers("/api/v1/internal/ocr/**").permitAll()
+                            // 内部 OCR 回调先限制为真实 loopback 对端，业务层再校验 callback token
+                            .requestMatchers("/api/v1/internal/ocr/**").access(internalOcrAuthorizationManager)
                             // 文件上传和下载相关接口 - 普通用户和管理员都可访问
                             .requestMatchers(
                                     "/api/v1/upload/**",
