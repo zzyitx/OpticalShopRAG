@@ -8,10 +8,6 @@
         </encoder>
     </appender>
 
-    <!-- 集成测试未启动 Kafka；精确抑制预期的 broker 探测与建主题噪声。 -->
-    <logger name="org.apache.kafka.clients.NetworkClient" level="ERROR"/>
-    <logger name="org.springframework.kafka.core.KafkaAdmin" level="OFF"/>
-
     <root level="WARN">
         <appender-ref ref="CONSOLE"/>
     </root>

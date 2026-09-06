@@ -2,10 +2,21 @@ package com.yizhaoqi.smartpai.service;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.lang.reflect.Method;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -17,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class ParseServiceUnitTest {
 
     private ParseService parseService;
+
+    @TempDir
+    Path temporaryDirectory;
 
     @BeforeEach
     void setUp() {
@@ -286,6 +300,117 @@ class ParseServiceUnitTest {
         List<String> masked = maskLiteParseCommand(List.of("lit", "--ocr-server-url", url));
 
         assertEquals(url, masked.get(2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"token", "tok", "ocr callback+value/=&marker", "a&tail", "a tail"})
+    void testMaskLiteParseText_RedactsOverlappingQueryNamesAndWholeCredentialRepresentations(String secret)
+            throws Exception {
+        ReflectionTestUtils.setField(parseService, "aliyunOcrCallbackToken", secret);
+        String encoded = URLEncoder.encode(secret, StandardCharsets.UTF_8);
+        List<String> command = List.of("lit", "--password", "pdf-password",
+                "http://127.0.0.1/ocr?token=another-test-secret&language=zh",
+                "http://127.0.0.1/ocr?token=" + secret + "&language=zh",
+                "credential: " + secret, "credential: " + encoded,
+                "credential: " + encoded.replace("+", "%20"));
+        List<String> original = List.copyOf(command);
+
+        List<String> masked = maskLiteParseCommand(command);
+        Path logPath = temporaryDirectory.resolve("overlapping-credentials.log");
+        Files.writeString(logPath, String.join("\n", command.subList(3, command.size())), StandardCharsets.UTF_8);
+        String processLog = ReflectionTestUtils.invokeMethod(parseService, "readProcessLog", logPath);
+
+        assertAll(
+                () -> assertEquals(original, command, "日志脱敏不得修改执行参数"),
+                () -> assertEquals("******", masked.get(2)),
+                () -> assertFalse(masked.get(3).contains("another-test-secret"), "参数名重合不得破坏 query 脱敏"),
+                () -> assertTrue(masked.get(4).endsWith("=******&language=zh"), "原文 URL 中的凭据必须完整遮蔽"),
+                () -> assertEquals("credential: ******", masked.get(5)),
+                () -> assertEquals("credential: ******", masked.get(6)),
+                () -> assertEquals("credential: ******", masked.get(7)),
+                () -> assertEquals(String.join("\n", masked.subList(3, masked.size())), processLog));
+    }
+
+    @Test
+    void testPdfFailure_RedactsCallbackSecretsFromBothProcessLogsAndException() throws Exception {
+        String secret = "ocr callback+value/=&marker";
+        String encoded = URLEncoder.encode(secret, StandardCharsets.UTF_8);
+        ReflectionTestUtils.setField(parseService, "aliyunOcrCallbackToken", secret);
+        ReflectionTestUtils.setField(parseService, "aliyunOcrEnabled", true);
+        ReflectionTestUtils.setField(parseService, "liteParseOcrEnabled", true);
+        ReflectionTestUtils.setField(parseService, "liteParseOcrLanguage", "chi_sim");
+        ReflectionTestUtils.setField(parseService, "pdfParsingEngine", "liteparse");
+        ReflectionTestUtils.setField(parseService, "liteParseTimeoutSeconds", 10L);
+        String callbackUrl = "http://127.0.0.1:8081/api/v1/internal/ocr/liteparse?token=" + encoded;
+        String diagnostic = "callback failed " + callbackUrl + "&language=zh\n"
+                + "decoded credential: " + secret + "\nencoded credential: " + encoded + "\n"
+                + "percent encoded credential: " + encoded.replace("+", "%20") + "\n"
+                + "alternate callback: http://127.0.0.1/ocr?TOKEN=another-test-secret&dpi=300";
+        Path diagnosticPath = temporaryDirectory.resolve("diagnostic.txt");
+        Path commandPath = temporaryDirectory.resolve("command.txt");
+        Files.writeString(diagnosticPath, diagnostic, StandardCharsets.UTF_8);
+        boolean windows = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win");
+        Path script = temporaryDirectory.resolve(windows ? "fake-lit.cmd" : "fake-lit.sh");
+        // 真实启动一个只输出固定诊断并失败的本地进程，避免替换日志读取和异常生成逻辑。
+        String scriptContent = windows
+                ? "@echo off\r\necho %* > \"" + commandPath + "\"\r\n"
+                    + "type \"" + diagnosticPath + "\"\r\n"
+                    + "type \"" + diagnosticPath + "\" 1>&2\r\nexit /b 17\r\n"
+                : "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + commandPath + "'\n"
+                    + "cat '" + diagnosticPath + "'\ncat '" + diagnosticPath + "' >&2\nexit 17\n";
+        Files.writeString(script, scriptContent, StandardCharsets.UTF_8);
+        if (!windows) {
+            assertTrue(script.toFile().setExecutable(true));
+        }
+        ReflectionTestUtils.setField(parseService, "liteParseCommand", script.toString());
+
+        IOException failure = assertThrows(IOException.class, () -> parseService.estimateEmbeddingUsage(
+                new ByteArrayInputStream("%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII))));
+        StringWriter trace = new StringWriter();
+        failure.printStackTrace(new PrintWriter(trace));
+        String exceptionOutput = trace.toString();
+        String executionCommand = Files.readString(commandPath, StandardCharsets.UTF_8);
+
+        assertAll(
+                () -> assertTrue(executionCommand.contains(callbackUrl), "执行命令必须保留原始回调凭据"),
+                () -> assertTrue(exceptionOutput.contains("exitCode=17")),
+                () -> assertTrue(exceptionOutput.contains("stderr=callback failed")),
+                () -> assertTrue(exceptionOutput.contains("stdout=callback failed")),
+                () -> assertFalse(exceptionOutput.contains(secret), "异常不得包含配置 token 原文"),
+                () -> assertFalse(exceptionOutput.contains(encoded), "异常不得包含表单编码 token"),
+                () -> assertFalse(exceptionOutput.contains(encoded.replace("+", "%20")), "异常不得包含 URL 编码 token"),
+                () -> assertFalse(exceptionOutput.contains("another-test-secret"), "异常不得包含其他 query token"),
+                () -> assertTrue(exceptionOutput.contains("?token=******&language=zh")));
+    }
+
+    @Test
+    void testReadProcessLog_RedactsConfiguredTokenBeforeTruncating() throws Exception {
+        String secret = "boundary-callback-secret";
+        ReflectionTestUtils.setField(parseService, "aliyunOcrCallbackToken", secret);
+        Path logPath = temporaryDirectory.resolve("process.log");
+        Files.writeString(logPath, "x".repeat(1992) + secret + " diagnostic tail", StandardCharsets.UTF_8);
+
+        String output = ReflectionTestUtils.invokeMethod(parseService, "readProcessLog", logPath);
+
+        assertNotNull(output);
+        assertFalse(output.contains("boundary"), "必须先脱敏后截断，避免泄露 token 前缀");
+        assertTrue(output.contains("******"));
+        assertTrue(output.endsWith("..."));
+        assertTrue(output.length() <= 2003);
+    }
+
+    @Test
+    void testMaskLiteParseCommand_PreservesExecutionArgumentsAndMasksPassword() throws Exception {
+        List<String> command = new ArrayList<>(List.of("lit", "--password", "pdf-password",
+                "--ocr-server-url", "http://127.0.0.1/ocr?token=callback-secret"));
+        List<String> original = List.copyOf(command);
+
+        List<String> masked = maskLiteParseCommand(command);
+
+        assertEquals(original, command);
+        assertEquals("******", masked.get(2));
+        assertFalse(masked.toString().contains("pdf-password"));
+        assertFalse(masked.toString().contains("callback-secret"));
     }
 
     @Test

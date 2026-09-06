@@ -17,15 +17,17 @@ public interface StoreInventoryStockRepository extends JpaRepository<StoreInvent
     Optional<StoreInventoryStock> findByProductSkuAndWarehouseCode(String productSku, String warehouseCode);
 
     /**
-     * 原子补齐零库存行；唯一键已存在时不执行 UPDATE，避免覆盖权威库存、状态和审计时间。
+     * 原子补齐零库存行；重复键只对 id 做无变化更新，直接取得排他锁，避免共享锁升级死锁。
+     * 不赋值业务字段或审计时间，已有库存快照保持不变。
      */
     @Modifying
     @Query(value = """
-            INSERT IGNORE INTO store_inventory_stock (
+            INSERT INTO store_inventory_stock (
                 product_sku, warehouse_code, current_quantity, available_quantity, safe_stock, status
             ) VALUES (
                 :productSku, :warehouseCode, 0, 0, 0, 'OUT_OF_STOCK'
             )
+            ON DUPLICATE KEY UPDATE id = id
             """, nativeQuery = true)
     int ensureStockRowExists(@Param("productSku") String productSku,
                              @Param("warehouseCode") String warehouseCode);

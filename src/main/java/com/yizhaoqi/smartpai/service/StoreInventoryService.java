@@ -292,7 +292,7 @@ public class StoreInventoryService {
     }
 
     private void increaseStock(StoreInboundItem item, String orderNo, String operator, LocalDateTime now) {
-        // 先用唯一键原子补齐零库存行，再取得该行悲观锁；并发首次入库因此也在同一数据库行上串行。
+        // 唯一键 upsert 在首次创建和重复键路径均持写锁，再读取库存；避免 INSERT IGNORE 的共享锁升级死锁。
         stockRepository.ensureStockRowExists(item.getProductSku(), DEFAULT_WAREHOUSE_CODE);
         StoreInventoryStock stock = stockRepository
                 .findByProductSkuAndWarehouseCodeForUpdate(item.getProductSku(), DEFAULT_WAREHOUSE_CODE)

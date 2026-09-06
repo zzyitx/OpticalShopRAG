@@ -16,7 +16,7 @@ PaiSmart 从 `V1__baseline_schema.sql` 开始由 Flyway 管理 MySQL 结构版�
 | `SPRING_DATASOURCE_USERNAME` | 数据库账号 | 使用具备所需 DDL 权限的专用账号 |
 | `SPRING_DATASOURCE_PASSWORD` | 数据库密码 | 仅通过密钥管理或运行环境注入，禁止提交到仓库 |
 | `SPRING_FLYWAY_ENABLED` | 是否启用 Flyway | 默认 `true` |
-| `SPRING_FLYWAY_BASELINE_ON_MIGRATE` | 非空旧库是否自动建立基线记录 | 默认 `true`，生产首次执行前仍须人工审计 |
+| `SPRING_FLYWAY_BASELINE_ON_MIGRATE` | 非空旧库是否自动建立基线记录 | 默认 `false`；仅在旧库结构审计和副本演练通过后显式设为 `true` |
 | `SPRING_FLYWAY_BASELINE_VERSION` | 旧库基线版本 | 固定为 `1` |
 | `SPRING_FLYWAY_VALIDATE_MIGRATION_NAMING` | 是否严格校验迁移命名 | 默认 `true` |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | Hibernate 结构策略 | 非 dev 环境保持 `validate`；本地 dev 可显式使用 `update` |
@@ -74,6 +74,18 @@ FROM flyway_schema_history
 ORDER BY installed_rank;
 ```
 
-全新数据库的预期结果是 29 张业务表加 `flyway_schema_history`，成功的版本记录为 `1`。已有非空数据库的版本 `1` 记录类型会显示为基线记录；这只说明版本接管完成，仍需保留结构比对证据。
+全新数据库的预期结果是 29 张业务表加 `flyway_schema_history`，成功的版本记录为 `1` 和 `2`。已有非空数据库在显式接管后，版本 `1` 类型显示为 `BASELINE`，随后执行 V2；这只说明版本接管完成，仍需保留结构比对证据。V2 添加可空 `source_item_id` 及来源/明细唯一键，历史多条 NULL 流水仍可共存。
+
+## 自动化验证
+
+`SafetyMySqlIntegrationTest` 会创建带随机名称的独立 schema，实际执行 Flyway，使用 Hibernate `validate` 校验全部 29 个生产实体，再并发调用库存确认服务。测试结束仅清理自己创建的 schema。禁止把 H2 测试或 SQL 文本检查当作此验证的替代。
+
+使用独立 MySQL 实例（例如本地端口 13308）创建一个名为 `safety_integration` 的测试入口库后运行：
+
+```bash
+mvn -q -Dsafety.mysql.url=jdbc:mysql://127.0.0.1:13308/safety_integration test
+```
+
+如测试实例需要认证，通过 `safety.mysql.user`、`safety.mysql.password` 注入测试专用凭据。账号需要创建/删除临时 schema 及查询 `performance_schema` 锁等待的权限；不要使用生产连接。CI 使用 MySQL 8.0.44 服务并明确提供 URL；普通本地测试未提供 URL 时会显式跳过 MySQL 用例。
 
 最后必须使用与发布相同的应用构建、配置和数据库连接启动一次，并在日志中确认 Flyway 完成且 Hibernate `ddl-auto=validate` 上下文成功。没有这一步运行时迁移验证，不得进入生产发布。

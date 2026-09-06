@@ -13,7 +13,8 @@ spring:
   # 容器启动时由 Flyway 管理结构，Hibernate 不再静默改表。
   flyway:
     enabled: ${SPRING_FLYWAY_ENABLED:true}
-    baseline-on-migrate: ${SPRING_FLYWAY_BASELINE_ON_MIGRATE:true}
+    # 已有库必须先审计结构并显式开启接管，不能启动时静默跳过 V1。
+    baseline-on-migrate: ${SPRING_FLYWAY_BASELINE_ON_MIGRATE:false}
     baseline-version: ${SPRING_FLYWAY_BASELINE_VERSION:1}
     validate-migration-naming: ${SPRING_FLYWAY_VALIDATE_MIGRATION_NAMING:true}
   jpa:

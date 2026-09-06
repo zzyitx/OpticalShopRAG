@@ -560,7 +560,8 @@ public class ParseService {
 
     private String readProcessLog(Path path) {
         try {
-            String content = Files.readString(path, StandardCharsets.UTF_8).trim();
+            // 失败输出会进入异常及持久化错误消息；先脱敏再截断，避免 token 前缀泄露。
+            String content = maskLiteParseText(Files.readString(path, StandardCharsets.UTF_8).trim());
             int maxLength = 2000;
             if (content.length() <= maxLength) {
                 return content;
@@ -594,12 +595,48 @@ public class ParseService {
                 masked.add("******");
             } else {
                 // 仅修改日志副本，实际传给 LiteParse 的命令仍保留完整 callback token。
-                masked.add(arg == null
-                        ? null
-                        : LITEPARSE_QUERY_TOKEN_PATTERN.matcher(arg).replaceAll("$1******"));
+                masked.add(maskLiteParseText(arg));
             }
         }
         return masked;
+    }
+
+    private String maskLiteParseText(String text) {
+        if (text == null) {
+            return null;
+        }
+        List<int[]> sensitiveRanges = new ArrayList<>();
+        Matcher queryTokens = LITEPARSE_QUERY_TOKEN_PATTERN.matcher(text);
+        while (queryTokens.find()) {
+            sensitiveRanges.add(new int[]{queryTokens.end(1), queryTokens.end()});
+        }
+        if (hasText(aliyunOcrCallbackToken)) {
+            String token = aliyunOcrCallbackToken.trim();
+            String encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8);
+            // 在原始文本定位所有表示，避免凭据与参数名重叠，或原文中的空格、& 导致部分泄露。
+            for (String secret : List.of(aliyunOcrCallbackToken, token, encodedToken,
+                    encodedToken.replace("+", "%20"))) {
+                int start = text.indexOf(secret);
+                while (start >= 0) {
+                    sensitiveRanges.add(new int[]{start, start + secret.length()});
+                    start = text.indexOf(secret, start + 1);
+                }
+            }
+        }
+        sensitiveRanges.sort((first, second) -> Integer.compare(first[0], second[0]));
+        StringBuilder masked = new StringBuilder(text.length());
+        int cursor = 0;
+        for (int i = 0; i < sensitiveRanges.size(); i++) {
+            int start = sensitiveRanges.get(i)[0];
+            int end = sensitiveRanges.get(i)[1];
+            // 合并重叠区间后只遮蔽一次，完整覆盖原文凭据及任意 query token。
+            while (i + 1 < sensitiveRanges.size() && sensitiveRanges.get(i + 1)[0] <= end) {
+                end = Math.max(end, sensitiveRanges.get(++i)[1]);
+            }
+            masked.append(text, cursor, start).append("******");
+            cursor = end;
+        }
+        return masked.append(text, cursor, text.length()).toString();
     }
 
     private boolean hasText(String value) {

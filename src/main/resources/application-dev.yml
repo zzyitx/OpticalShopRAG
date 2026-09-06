@@ -13,7 +13,8 @@ spring:
   # 本地仍允许 Hibernate update 辅助开发，但 Flyway 必须先执行并记录版本。
   flyway:
     enabled: ${SPRING_FLYWAY_ENABLED:true}
-    baseline-on-migrate: ${SPRING_FLYWAY_BASELINE_ON_MIGRATE:true}
+    # 已有库首次接管也必须显式开启，防止误连开发数据时跳过结构审计。
+    baseline-on-migrate: ${SPRING_FLYWAY_BASELINE_ON_MIGRATE:false}
     baseline-version: ${SPRING_FLYWAY_BASELINE_VERSION:1}
     validate-migration-naming: ${SPRING_FLYWAY_VALIDATE_MIGRATION_NAMING:true}
   jpa:

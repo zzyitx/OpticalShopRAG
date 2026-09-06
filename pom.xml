@@ -243,6 +243,7 @@
                         <!-- 集成测试也固定使用 console-only 配置，避免重载生产文件 appender。 -->
                         <logging.config>classpath:logback-test.xml</logging.config>
                         <logging.level.com.yizhaoqi.smartpai>WARN</logging.level.com.yizhaoqi.smartpai>
+                        <spring.jpa.show-sql>false</spring.jpa.show-sql>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>

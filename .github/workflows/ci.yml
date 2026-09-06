@@ -15,10 +15,25 @@ jobs:
   quality-gates:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.0.44
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: safety_integration
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -48,6 +63,14 @@ jobs:
         working-directory: frontend
         run: pnpm security:check
 
+      - name: Verify browser secret scanner rejects unsafe fixtures
+        working-directory: frontend
+        run: node scripts/check-no-browser-secrets.mjs --self-test
+
+      - name: Verify Vite OCR proxy boundaries
+        working-directory: frontend
+        run: node --import tsx scripts/verify-ocr-proxy.mjs
+
       # Vite's one-shot build generates the ignored auto-import/component typings
       # required by a clean checkout before vue-tsc can run.
       - name: Build frontend test bundle and generate typings
@@ -66,10 +89,28 @@ jobs:
         env:
           JWT_SECRET_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
           MODEL_CONFIG_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
-        run: mvn -q test
+        # 显式连接隔离 MySQL，防止迁移及库存并发测试在 CI 中被条件跳过。
+        run: mvn -q -Dsafety.mysql.url=jdbc:mysql://127.0.0.1:3306/safety_integration test
+
+      - name: Verify actual Nginx OCR boundaries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y nginx
+          node scripts/verify-nginx-ocr.mjs
 
       - name: Compile backend
         run: mvn -q -DskipTests compile
 
       - name: Check whitespace errors
-        run: git diff --check
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          base="$EVENT_BASE"
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]]; then
+            base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH" || git hash-object -t tree --stdin </dev/null)
+            if [ "$base" = "$(git rev-parse HEAD)" ]; then
+              base=$(git hash-object -t tree --stdin </dev/null)
+            fi
+          fi
+          git diff --check "$base" HEAD
