@@ -325,6 +325,10 @@ public class ParseService {
         return currentChunkId;
     }
 
+    /**
+     * 按页解析 PDF、进行语义切片，并将带原始页码的分片保存到数据库。
+     * 页码会随 {@link DocumentVector} 持久化，供后续检索结果展示来源位置。
+     */
     private void parsePdfAndSave(String fileMd5, InputStream fileStream, String userId, String orgTag, boolean isPublic) throws IOException {
         List<LiteParsePage> pages = parsePdfWithLiteParse(fileStream);
         int savedChunkCount = 0;
@@ -340,6 +344,9 @@ public class ParseService {
         }
     }
 
+    /**
+     * 复用正式解析链路预估 PDF 的分片数和 Embedding Token，不执行分片入库。
+     */
     private EmbeddingEstimate estimatePdfEmbeddingUsage(InputStream fileStream) throws IOException {
         List<LiteParsePage> pages = parsePdfWithLiteParse(fileStream);
         long estimatedTokens = 0L;
@@ -359,11 +366,25 @@ public class ParseService {
         return new EmbeddingEstimate(estimatedTokens, estimatedChunkCount);
     }
 
+    /**
+     * 调用 LiteParse 命令行进程，将 PDF 输入流转换为经过清洗的页级文本。
+     *
+     * <p>LiteParse 接收文件路径并将结果写入 JSON 文件，因此这里负责输入流落盘、命令组装、
+     * 子进程生命周期管理、输出读取以及临时文件回收。该方法只负责解析，不负责语义切片、
+     * 数据库存储或向量化。</p>
+     *
+     * @param fileStream 待解析的 PDF 输入流；方法会读取该流，但由调用方管理流的关闭
+     * @return 按 LiteParse 输出顺序排列、保留页码且已完成文本规范化的页面列表
+     * @throws IOException 解析引擎不匹配、临时文件读写、进程启动、超时或结果校验失败时抛出
+     */
     private List<LiteParsePage> parsePdfWithLiteParse(InputStream fileStream) throws IOException {
+        // 当前 PDF 链路只实现了 LiteParse，避免配置成其他引擎后静默走错解析逻辑。
         if (!PDF_PARSER_LITEPARSE.equalsIgnoreCase(pdfParsingEngine)) {
             throw new IOException("不支持的 PDF 解析引擎: " + pdfParsingEngine);
         }
 
+        // LiteParse CLI 以文件路径作为输入/输出；stdout、stderr 单独落盘，既便于失败诊断，
+        // 也避免未消费进程管道导致缓冲区写满后子进程阻塞。
         Path inputPath = Files.createTempFile("paismart-liteparse-", ".pdf");
         Path outputPath = Files.createTempFile("paismart-liteparse-", ".json");
         Path stdoutPath = Files.createTempFile("paismart-liteparse-", ".out");
@@ -372,6 +393,7 @@ public class ParseService {
         try {
             Files.copy(fileStream, inputPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 
+            // 命令参数统一由配置构造；记录日志前按现有规则生成脱敏副本。
             List<String> command = buildLiteParseCommand(inputPath, outputPath);
             logger.info("调用 LiteParse 解析 PDF: command={}", maskLiteParseCommand(command));
 
@@ -380,6 +402,7 @@ public class ParseService {
                 ProcessBuilder processBuilder = new ProcessBuilder(command)
                         .redirectOutput(stdoutPath.toFile())
                         .redirectError(stderrPath.toFile());
+                // Tesseract 语言数据目录属于子进程环境，不修改宿主 JVM 或系统级环境变量。
                 applyLiteParseEnvironment(processBuilder);
                 process = processBuilder.start();
             } catch (IOException e) {
@@ -388,8 +411,10 @@ public class ParseService {
 
             boolean finished;
             try {
+                // 有界等待防止 Kafka 消费线程或同步估算请求被异常 PDF 永久占用。
                 finished = process.waitFor(liteParseTimeoutSeconds, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
+                // 恢复中断标记，让上层线程池仍能感知取消/停机信号。
                 Thread.currentThread().interrupt();
                 throw new IOException("等待 LiteParse 解析被中断", e);
             }
@@ -407,8 +432,10 @@ public class ParseService {
                         + ", stderr=" + stderr + ", stdout=" + stdout);
             }
 
+            // 仅在进程成功退出后读取结果，并在返回前完成页码兜底和 OCR 文本清洗。
             return readLiteParsePages(outputPath);
         } finally {
+            // 无论成功、失败、超时还是中断都回收本次调用创建的临时文件。
             deleteQuietly(inputPath);
             deleteQuietly(outputPath);
             deleteQuietly(stdoutPath);
@@ -416,6 +443,9 @@ public class ParseService {
         }
     }
 
+    /**
+     * 根据当前 OCR、页数、DPI 和并发配置组装 LiteParse CLI 参数。
+     */
     private List<String> buildLiteParseCommand(Path inputPath, Path outputPath) {
         List<String> command = new ArrayList<>();
         command.add(liteParseCommand);
@@ -478,12 +508,18 @@ public class ParseService {
         return normalized;
     }
 
+    /**
+     * 将本次解析所需的 Tesseract 数据目录注入 LiteParse 子进程环境。
+     */
     private void applyLiteParseEnvironment(ProcessBuilder processBuilder) {
         if (hasText(liteParseTessdataPath)) {
             processBuilder.environment().put("TESSDATA_PREFIX", liteParseTessdataPath.trim());
         }
     }
 
+    /**
+     * 校验并读取 LiteParse JSON，将缺失页码按输出顺序兜底，并规范化每页 OCR 文本。
+     */
     private List<LiteParsePage> readLiteParsePages(Path outputPath) throws IOException {
         JsonNode root = objectMapper.readTree(outputPath.toFile());
         JsonNode pagesNode = root.path("pages");
@@ -558,6 +594,9 @@ public class ParseService {
         return LITEPARSE_PAGE_FOOTER_PATTERN.matcher(line).matches();
     }
 
+    /**
+     * 读取并截断子进程日志，避免异常消息携带过大的 stdout/stderr 内容。
+     */
     private String readProcessLog(Path path) {
         try {
             // 失败输出会进入异常及持久化错误消息；先脱敏再截断，避免 token 前缀泄露。
@@ -572,6 +611,9 @@ public class ParseService {
         }
     }
 
+    /**
+     * 尽力删除临时文件；清理失败只记调试日志，不覆盖主解析结果或原始异常。
+     */
     private void deleteQuietly(Path path) {
         try {
             Files.deleteIfExists(path);
@@ -587,6 +629,9 @@ public class ParseService {
         return header.length == 5 && "%PDF-".equals(new String(header, StandardCharsets.US_ASCII));
     }
 
+    /**
+     * 复制命令参数并隐藏明确跟在 {@code --password} 后的值，确保日志记录不会改变实际执行参数。
+     */
     private List<String> maskLiteParseCommand(List<String> command) {
         List<String> masked = new ArrayList<>(command.size());
         for (int i = 0; i < command.size(); i++) {
