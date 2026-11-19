@@ -33,6 +33,7 @@ dist
 dist-ssr
 node_modules
 .idea/
+*.iml
 /target
 /.idea
 /.vscode
