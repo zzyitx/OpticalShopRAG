@@ -12,7 +12,7 @@ function apiFn(params: Api.User.SearchParams) {
   return request<Api.User.List>({ url: '/admin/users/list', params });
 }
 
-const { columns, columnChecks, data, getData, loading, mobilePagination, searchParams, resetSearchParams } = useTable({
+const { columns, columnChecks, data, getData, getDataByPage, loading, mobilePagination, searchParams } = useTable({
   apiFn,
   apiParams: {
     keyword: null,
@@ -147,7 +147,7 @@ function handleTokenQuota(row: Api.User.Item) {
 <template>
   <div class="min-h-500px flex-col-stretch gap-16px overflow-auto">
     <Teleport defer to="#header-extra">
-      <UserSearch v-model:model="searchParams" @reset="resetSearchParams" @search="getData" />
+      <UserSearch v-model:model="searchParams" @search="getDataByPage()" />
     </Teleport>
 
     <NCard title="用户列表" :bordered="false" size="small" class="sm:flex-1-hidden card-wrapper">
