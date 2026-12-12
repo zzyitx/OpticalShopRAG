@@ -3,6 +3,7 @@ package com.yizhaoqi.smartpai.config;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.env.EnvironmentPostProcessor;
 import org.springframework.core.Ordered;
+import org.springframework.core.SpringProperties;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MutablePropertySources;
 import org.springframework.core.env.StandardEnvironment;
@@ -23,6 +24,11 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        // 此阶段早于 application.yml，使用测试类路径的 spring.properties 隔离本机开发配置。
+        if (SpringProperties.getFlag("paismart.dotenv.ignore")) {
+            return;
+        }
+
         Path dotenvPath = Path.of(System.getProperty("user.dir"), DOTENV_FILE);
         if (!Files.isRegularFile(dotenvPath)) {
             return;
