@@ -42,7 +42,19 @@ public interface StoreInventoryStockRepository extends JpaRepository<StoreInvent
             @Param("warehouseCode") String warehouseCode
     );
 
-    long countByStatus(StoreInventoryStock.StockStatus status);
+    /** 只按库存快照的风险状态计数，正常和停用行均不计入预警。 */
+    @Query("""
+            select count(case when s.status = LOW_STOCK then 1 end) as lowStockCount,
+                   count(case when s.status = OUT_OF_STOCK then 1 end) as outOfStockCount
+            from StoreInventoryStock s
+            where s.status in (LOW_STOCK, OUT_OF_STOCK)
+            """)
+    RiskCounts countRisks();
+
+    interface RiskCounts {
+        long getLowStockCount();
+        long getOutOfStockCount();
+    }
 
     @Query("""
             select stock from StoreInventoryStock stock

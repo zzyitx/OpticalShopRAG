@@ -19,11 +19,6 @@ public interface StoreSalesBillRepository extends JpaRepository<StoreSalesBill, 
 
     List<StoreSalesBill> findByCustomerPhoneOrderByPurchaseDateDescCreatedAtDesc(String customerPhone);
 
-    long countByPurchaseDate(LocalDate purchaseDate);
-
-    @Query("select coalesce(sum(b.actualAmount), 0) from StoreSalesBill b where b.purchaseDate = :purchaseDate")
-    BigDecimal sumActualAmountByPurchaseDate(@Param("purchaseDate") LocalDate purchaseDate);
-
     @Query("""
             select bill from StoreSalesBill bill
             where (:customerPhone is null or bill.customerPhone = :customerPhone)
@@ -40,13 +35,16 @@ public interface StoreSalesBillRepository extends JpaRepository<StoreSalesBill, 
                                      @Param("endDate") LocalDate endDate,
                                      Pageable pageable);
 
-    long countByPurchaseDateBetween(LocalDate startDate, LocalDate endDate);
-
+    /** 成交日期含首尾两天；未填写实收的账单仍计入笔数。 */
     @Query("""
-            select coalesce(sum(b.actualAmount), 0)
+            select count(b) as billCount, coalesce(sum(b.actualAmount), 0) as actualAmount
             from StoreSalesBill b
             where b.purchaseDate between :startDate and :endDate
             """)
-    BigDecimal sumActualAmountByPurchaseDateBetween(@Param("startDate") LocalDate startDate,
-                                                    @Param("endDate") LocalDate endDate);
+    SalesTotals summarizeSales(@Param("startDate") LocalDate startDate, @Param("endDate") LocalDate endDate);
+
+    interface SalesTotals {
+        long getBillCount();
+        BigDecimal getActualAmount();
+    }
 }

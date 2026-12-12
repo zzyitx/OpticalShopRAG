@@ -1,6 +1,5 @@
 package com.yizhaoqi.smartpai.service;
 
-import com.yizhaoqi.smartpai.model.StoreInventoryStock;
 import com.yizhaoqi.smartpai.repository.StoreInventoryStockRepository;
 import com.yizhaoqi.smartpai.repository.StoreProductRepository;
 import com.yizhaoqi.smartpai.repository.StoreSalesBillRepository;
@@ -31,16 +30,14 @@ public class StoreDashboardService {
     @Transactional(readOnly = true)
     public StoreDashboardView getSummary() {
         LocalDate today = LocalDate.now();
-        long lowStockCount = stockRepository.countByStatus(StoreInventoryStock.StockStatus.LOW_STOCK);
-        long outOfStockCount = stockRepository.countByStatus(StoreInventoryStock.StockStatus.OUT_OF_STOCK);
-        BigDecimal todayActualAmount = salesBillRepository.sumActualAmountByPurchaseDate(today);
+        var risks = stockRepository.countRisks();
+        var sales = salesBillRepository.summarizeSales(today, today);
 
-        // 阶段一看板只展示单店经营闭环所需的核心指标，库存风险由低库存和无库存 SKU 合并计算。
         return new StoreDashboardView(
                 productRepository.count(),
-                lowStockCount + outOfStockCount,
-                salesBillRepository.countByPurchaseDate(today),
-                todayActualAmount == null ? BigDecimal.ZERO : todayActualAmount
+                risks.getLowStockCount() + risks.getOutOfStockCount(),
+                sales.getBillCount(),
+                sales.getActualAmount()
         );
     }
 

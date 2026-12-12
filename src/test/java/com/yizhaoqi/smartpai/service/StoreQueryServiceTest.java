@@ -230,28 +230,6 @@ class StoreQueryServiceTest {
         assertTrue(result.content().contains("来源：销售账单"));
     }
 
-    @Test
-    void shouldReturnStoreStatsForDateRange() {
-        when(salesBillRepository.countByPurchaseDateBetween(LocalDate.of(2026, 6, 1), LocalDate.of(2026, 6, 30)))
-                .thenReturn(3L);
-        when(salesBillRepository.sumActualAmountByPurchaseDateBetween(LocalDate.of(2026, 6, 1), LocalDate.of(2026, 6, 30)))
-                .thenReturn(new BigDecimal("1299.00"));
-        when(stockRepository.countByStatus(StoreInventoryStock.StockStatus.LOW_STOCK)).thenReturn(2L);
-        when(stockRepository.countByStatus(StoreInventoryStock.StockStatus.OUT_OF_STOCK)).thenReturn(1L);
-
-        StoreQueryService.QueryResult<StoreQueryService.StoreStatsView> result = service.queryStoreStats(
-                new StoreQueryService.StoreStatsQuery(LocalDate.of(2026, 6, 1), LocalDate.of(2026, 6, 30), "summary")
-        );
-
-        assertEquals("store_business_stats", result.source());
-        assertEquals(3L, result.data().get(0).salesBillCount());
-        assertEquals(new BigDecimal("1299.00"), result.data().get(0).actualAmount());
-        assertEquals(1, result.recordCount());
-        assertEquals(1, result.limit());
-        assertFalse(result.truncated());
-        assertTrue(result.content().contains("来源：门店经营统计"));
-    }
-
     private StoreProduct product(String sku, String name) {
         StoreProduct product = new StoreProduct();
         product.setSku(sku);

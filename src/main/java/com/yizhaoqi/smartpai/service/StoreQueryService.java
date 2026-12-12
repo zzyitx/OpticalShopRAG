@@ -133,14 +133,18 @@ public class StoreQueryService {
     @Transactional(readOnly = true)
     public QueryResult<StoreStatsView> queryStoreStats(StoreStatsQuery query) {
         DateRange range = resolveDateRange(query == null ? null : query.startDate(), query == null ? null : query.endDate());
+        String dimension = query == null ? null : trimToNull(query.dimension());
+        // 日期范围只约束销售统计；库存预警始终反映当前库存快照。
+        var sales = salesBillRepository.summarizeSales(range.startDate(), range.endDate());
+        var risks = stockRepository.countRisks();
         StoreStatsView stats = new StoreStatsView(
                 range.startDate(),
                 range.endDate(),
-                salesBillRepository.countByPurchaseDateBetween(range.startDate(), range.endDate()),
-                defaultMoney(salesBillRepository.sumActualAmountByPurchaseDateBetween(range.startDate(), range.endDate())),
-                stockRepository.countByStatus(StoreInventoryStock.StockStatus.LOW_STOCK),
-                stockRepository.countByStatus(StoreInventoryStock.StockStatus.OUT_OF_STOCK),
-                trimToNull(query == null ? null : query.dimension()) == null ? "summary" : query.dimension().trim()
+                sales.getBillCount(),
+                sales.getActualAmount(),
+                risks.getLowStockCount(),
+                risks.getOutOfStockCount(),
+                dimension == null ? "summary" : dimension
         );
         return result("store_business_stats", "门店经营统计", List.of(stats), 1, false, this::formatStoreStats);
     }
