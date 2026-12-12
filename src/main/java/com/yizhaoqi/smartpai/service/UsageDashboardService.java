@@ -1,16 +1,19 @@
 package com.yizhaoqi.smartpai.service;
 
-import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.UserRepository;
+import com.yizhaoqi.smartpai.repository.UserRepository.UserName;
+import com.yizhaoqi.smartpai.service.UsageQuotaService.QuotaView;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
+
+import static com.yizhaoqi.smartpai.service.UsageQuotaService.USER_BATCH_SIZE;
 
 public class UsageDashboardService {
+    protected static final int RANK_LIMIT = 5;
 
-    private final UserRepository userRepository;
+    protected final UserRepository userRepository;
     private final UsageQuotaService usageQuotaService;
 
     public UsageDashboardService(UserRepository userRepository, UsageQuotaService usageQuotaService) {
@@ -19,130 +22,71 @@ public class UsageDashboardService {
     }
 
     public UsageOverview buildOverview(int days) {
+        List<UserName> users = userRepository.findAllByOrderByIdAsc();
+        List<String> userIds = users.stream().map(user -> user.id().toString()).toList();
+        List<UsageRankingItem> llm = new ArrayList<>(RANK_LIMIT);
+        List<UsageRankingItem> embedding = new ArrayList<>(RANK_LIMIT);
+        List<UsageAlert> alerts = new ArrayList<>();
+
+        // 按批消费快照，保留全量告警，但无需在内存中保存所有用户的额度明细。
+        for (int start = 0; start < users.size(); start += USER_BATCH_SIZE) {
+            int end = Math.min(start + USER_BATCH_SIZE, users.size());
+            var snapshots = usageQuotaService.getSnapshots(userIds.subList(start, end));
+            for (int i = start; i < end; i++) {
+                var snapshot = snapshots.get(userIds.get(i));
+                if (snapshot != null) {
+                    collectUsage(users.get(i), "llm", snapshot.llm(), llm, alerts);
+                    collectUsage(users.get(i), "embedding", snapshot.embedding(), embedding, alerts);
+                }
+            }
+        }
+        return overview(days, userIds, llm, embedding, alerts);
+    }
+
+    private void collectUsage(UserName user, String scope, QuotaView quota,
+                              List<UsageRankingItem> ranking, List<UsageAlert> alerts) {
+        if (quota.usedTokens() <= 0) {
+            return;
+        }
+
+        // 榜单固定只有五项。同分排在已有用户之后，保持原稳定排序的截断规则。
+        int index = 0;
+        while (index < ranking.size() && ranking.get(index).usedTokens() >= quota.usedTokens()) {
+            index++;
+        }
+        if (index < RANK_LIMIT) {
+            if (ranking.size() == RANK_LIMIT) {
+                ranking.remove(RANK_LIMIT - 1);
+            }
+            ranking.add(index, new UsageRankingItem(user.id().toString(), user.username(), scope,
+                    quota.usedTokens(), quota.limitTokens(), quota.remainingTokens(), quota.requestCount()));
+        }
+
+        if (!quota.enabled() || quota.limitTokens() <= 0) {
+            return;
+        }
+        double ratio = (double) quota.usedTokens() / quota.limitTokens();
+        boolean exhausted = quota.remainingTokens() == 0;
+        if (exhausted || ratio >= 0.8d) {
+            alerts.add(new UsageAlert(exhausted ? "critical" : "warning", user.id().toString(), user.username(),
+                    scope, quota.usedTokens(), quota.limitTokens(), quota.remainingTokens(), quota.requestCount(),
+                    ratio, exhausted ? "今日额度已耗尽" : "今日额度已接近上限"));
+        }
+    }
+
+    protected UsageOverview overview(int days, List<String> userIds, List<UsageRankingItem> llm,
+                                     List<UsageRankingItem> embedding, List<UsageAlert> alerts) {
         int normalizedDays = days <= 7 ? 7 : 30;
-        List<User> users = userRepository.findAll();
-        List<String> userIds = users.stream()
-                .map(user -> String.valueOf(user.getId()))
-                .toList();
-
-        // fixme 如果用户较多，这里的 snapshots 的获取方案有oom的风险
-        Map<String, UsageQuotaService.UserUsageSnapshot> snapshots = usageQuotaService.getSnapshots(userIds);
         List<DailyUsagePoint> trends = usageQuotaService.getDailyAggregates(userIds, normalizedDays).stream()
-                .map(item -> new DailyUsagePoint(
-                        item.day(),
-                        item.chatRequestCount(),
-                        item.llmUsedTokens(),
-                        item.llmRequestCount(),
-                        item.embeddingUsedTokens(),
-                        item.embeddingRequestCount()
-                ))
+                .map(item -> new DailyUsagePoint(item.day(), item.chatRequestCount(), item.llmUsedTokens(),
+                        item.llmRequestCount(), item.embeddingUsedTokens(), item.embeddingRequestCount()))
                 .toList();
-
         DailyUsagePoint today = trends.isEmpty()
                 ? new DailyUsagePoint("", 0, 0, 0, 0, 0)
                 : trends.get(trends.size() - 1);
-
-        List<UsageRankingItem> llmRankings = users.stream()
-                .map(user -> toRankingItem(user, snapshots.get(String.valueOf(user.getId())), "llm"))
-                .filter(item -> item.usedTokens() > 0)
-                .sorted(Comparator.comparingLong(UsageRankingItem::usedTokens).reversed())
-                .limit(5)
-                .toList();
-
-        List<UsageRankingItem> embeddingRankings = users.stream()
-                .map(user -> toRankingItem(user, snapshots.get(String.valueOf(user.getId())), "embedding"))
-                .filter(item -> item.usedTokens() > 0)
-                .sorted(Comparator.comparingLong(UsageRankingItem::usedTokens).reversed())
-                .limit(5)
-                .toList();
-
-        List<UsageAlert> alerts = users.stream()
-                .flatMap(user -> buildAlerts(user, snapshots.get(String.valueOf(user.getId()))).stream())
-                .sorted(Comparator
-                        .comparing((UsageAlert alert) -> alert.level().equals("critical") ? 0 : 1)
-                        .thenComparing(UsageAlert::usageRatio).reversed())
-                .toList();
-
-        return new UsageOverview(normalizedDays, today, trends, llmRankings, embeddingRankings, alerts);
-    }
-
-    private UsageRankingItem toRankingItem(User user, UsageQuotaService.UserUsageSnapshot snapshot, String scope) {
-        UsageQuotaService.UserUsageSnapshot safeSnapshot = snapshot != null ? snapshot : emptySnapshot();
-        UsageQuotaService.QuotaView quota = "embedding".equals(scope) ? safeSnapshot.embedding() : safeSnapshot.llm();
-        return new UsageRankingItem(
-                String.valueOf(user.getId()),
-                user.getUsername(),
-                scope,
-                quota.usedTokens(),
-                quota.limitTokens(),
-                quota.remainingTokens(),
-                quota.requestCount()
-        );
-    }
-
-    private List<UsageAlert> buildAlerts(User user, UsageQuotaService.UserUsageSnapshot snapshot) {
-        UsageQuotaService.UserUsageSnapshot safeSnapshot = snapshot != null ? snapshot : emptySnapshot();
-        List<UsageAlert> alerts = new ArrayList<>(2);
-
-        UsageAlert llmAlert = buildAlert(user, "llm", safeSnapshot.llm());
-        if (llmAlert != null) {
-            alerts.add(llmAlert);
-        }
-
-        UsageAlert embeddingAlert = buildAlert(user, "embedding", safeSnapshot.embedding());
-        if (embeddingAlert != null) {
-            alerts.add(embeddingAlert);
-        }
-
-        return alerts;
-    }
-
-    private UsageAlert buildAlert(User user, String scope, UsageQuotaService.QuotaView quota) {
-        if (!quota.enabled() || quota.limitTokens() <= 0 || quota.usedTokens() <= 0) {
-            return null;
-        }
-
-        double ratio = quota.limitTokens() == 0 ? 0d : (double) quota.usedTokens() / quota.limitTokens();
-        if (quota.remainingTokens() == 0) {
-            return new UsageAlert(
-                    "critical",
-                    String.valueOf(user.getId()),
-                    user.getUsername(),
-                    scope,
-                    quota.usedTokens(),
-                    quota.limitTokens(),
-                    quota.remainingTokens(),
-                    quota.requestCount(),
-                    ratio,
-                    "今日额度已耗尽"
-            );
-        }
-
-        if (ratio >= 0.8d) {
-            return new UsageAlert(
-                    "warning",
-                    String.valueOf(user.getId()),
-                    user.getUsername(),
-                    scope,
-                    quota.usedTokens(),
-                    quota.limitTokens(),
-                    quota.remainingTokens(),
-                    quota.requestCount(),
-                    ratio,
-                    "今日额度已接近上限"
-            );
-        }
-
-        return null;
-    }
-
-    private UsageQuotaService.UserUsageSnapshot emptySnapshot() {
-        return new UsageQuotaService.UserUsageSnapshot(
-                "",
-                0,
-                new UsageQuotaService.QuotaView(false, 0, 0, 0, 0),
-                new UsageQuotaService.QuotaView(false, 0, 0, 0, 0)
-        );
+        alerts.sort(Comparator.comparingInt((UsageAlert alert) -> alert.level().equals("critical") ? 0 : 1)
+                .thenComparingDouble(UsageAlert::usageRatio).reversed());
+        return new UsageOverview(normalizedDays, today, trends, List.copyOf(llm), List.copyOf(embedding), List.copyOf(alerts));
     }
 
     public record UsageOverview(

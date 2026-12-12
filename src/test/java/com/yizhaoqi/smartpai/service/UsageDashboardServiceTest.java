@@ -1,7 +1,7 @@
 package com.yizhaoqi.smartpai.service;
 
-import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.UserRepository;
+import com.yizhaoqi.smartpai.repository.UserRepository.UserName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -29,12 +29,7 @@ class UsageDashboardServiceTest {
 
     @Test
     void shouldNotFailWhenNoAlertIsGenerated() {
-        User user = new User();
-        user.setId(1L);
-        user.setUsername("admin");
-        user.setRole(User.Role.ADMIN);
-
-        when(userRepository.findAll()).thenReturn(List.of(user));
+        when(userRepository.findAllByOrderByIdAsc()).thenReturn(List.of(new UserName(1L, "admin")));
         when(usageQuotaService.getSnapshots(List.of("1"))).thenReturn(Map.of(
                 "1",
                 new UsageQuotaService.UserUsageSnapshot(
@@ -55,12 +50,7 @@ class UsageDashboardServiceTest {
 
     @Test
     void shouldFallbackToEmptySnapshotWhenSnapshotMissing() {
-        User user = new User();
-        user.setId(2L);
-        user.setUsername("tester");
-        user.setRole(User.Role.USER);
-
-        when(userRepository.findAll()).thenReturn(List.of(user));
+        when(userRepository.findAllByOrderByIdAsc()).thenReturn(List.of(new UserName(2L, "tester")));
         when(usageQuotaService.getSnapshots(List.of("2"))).thenReturn(Map.of());
         when(usageQuotaService.getDailyAggregates(List.of("2"), 7)).thenReturn(List.of(
                 new UsageQuotaService.DailyUsageAggregate("2026-03-07", 0, 0, 0, 0, 0)
