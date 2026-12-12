@@ -5,7 +5,6 @@ import com.yizhaoqi.smartpai.exception.RateLimitExceededException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.LocalDate;
@@ -14,17 +13,20 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.PrimitiveIterator;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
-//@Service
 public class UsageQuotaService {
 
     private static final Logger logger = LoggerFactory.getLogger(UsageQuotaService.class);
-    private static final DateTimeFormatter DAY_FORMATTER = DateTimeFormatter.ISO_LOCAL_DATE;
+    protected static final DateTimeFormatter DAY_FORMATTER = DateTimeFormatter.ISO_LOCAL_DATE;
+    static final int USER_BATCH_SIZE = 500;
+    private static final QuotaView DISABLED = new QuotaView(false, 0, 0, 0, 0);
     private static final double ASCII_TOKEN_RATIO = 0.30d;
     private static final double CJK_TOKEN_RATIO = 0.95d;
     private static final double OTHER_TOKEN_RATIO = 0.55d;
@@ -70,7 +72,7 @@ public class UsageQuotaService {
         int reserveTokens = Math.max(estimatedPromptTokens, 0) + Math.max(maxCompletionTokens, 0);
         reserveTokens = Math.max(reserveTokens, 1);
 
-        List<TokenReservation> reservations = new java.util.ArrayList<>(3);
+        List<TokenReservation> reservations = new ArrayList<>(3);
         try {
             addIfActive(reservations, reserveLlmTokens(userId, estimatedPromptTokens, maxCompletionTokens));
             addIfActive(reservations, reserveGlobalRollingTokens(
@@ -109,7 +111,7 @@ public class UsageQuotaService {
     ) {
         int reserveTokens = Math.max(estimateEmbeddingTokens(texts), 1);
 
-        List<TokenReservation> reservations = new java.util.ArrayList<>(3);
+        List<TokenReservation> reservations = new ArrayList<>(3);
         try {
             addIfActive(reservations, reserveEmbeddingTokens(userId, texts));
             addIfActive(reservations, reserveGlobalRollingTokens(
@@ -207,8 +209,8 @@ public class UsageQuotaService {
     }
 
     public UserUsageSnapshot getSnapshot(String userId) {
-        Map<String, UserUsageSnapshot> snapshots = getSnapshots(List.of(userId));
-        return snapshots.getOrDefault(userId, emptySnapshot());
+        UserUsageSnapshot snapshot = getSnapshots(List.of(userId)).get(userId);
+        return snapshot != null ? snapshot : new UserUsageSnapshot(currentDay(), 0, DISABLED, DISABLED);
     }
 
     public Map<String, UserUsageSnapshot> getSnapshots(List<String> userIds) {
@@ -217,13 +219,18 @@ public class UsageQuotaService {
             return result;
         }
 
-        for (String userId : userIds) {
-            result.put(userId, new UserUsageSnapshot(
-                    currentDay(),
-                    readCounter(buildMetricKey("chat", userId)),
-                    buildQuotaView("llm", userId, properties.getLlm()),
-                    buildQuotaView("embedding", userId, properties.getEmbedding())
-            ));
+        String day = currentDay();
+        boolean llm = properties.getLlm().isEnabled();
+        boolean embedding = properties.getEmbedding().isEnabled();
+        for (int start = 0; start < userIds.size(); start += USER_BATCH_SIZE) {
+            var batch = userIds.subList(start, Math.min(start + USER_BATCH_SIZE, userIds.size()));
+            var values = readCounters(batch, day, llm, embedding);
+            for (String userId : batch) {
+                boolean managed = isQuotaManaged(userId);
+                result.put(userId, new UserUsageSnapshot(day, values.nextLong(),
+                        managed && llm ? buildQuotaView(properties.getLlm(), values) : DISABLED,
+                        managed && embedding ? buildQuotaView(properties.getEmbedding(), values) : DISABLED));
+            }
         }
         return result;
     }
@@ -236,9 +243,11 @@ public class UsageQuotaService {
         int normalizedDays = Math.max(1, Math.min(days, properties.getRetentionDays()));
         LocalDate today = LocalDate.now(ZoneId.systemDefault());
 
+        // 历史统计不含系统账号，但需保留停用前的两类额度用量。
+        List<String> managed = userIds.stream().filter(this::isQuotaManaged).toList();
         return IntStream.range(0, normalizedDays)
                 .mapToObj(offset -> today.minusDays(normalizedDays - 1L - offset))
-                .map(day -> buildDailyAggregate(userIds, day))
+                .map(day -> buildDailyAggregate(managed, day))
                 .toList();
     }
 
@@ -369,20 +378,38 @@ public class UsageQuotaService {
         ensureExpiry(metricKey, retentionTtlSeconds());
     }
 
-    private QuotaView buildQuotaView(String scope, String userId, UsageQuotaProperties.DailyTokenQuota quota) {
-        if (!isQuotaManaged(userId) || !quota.isEnabled()) {
-            return new QuotaView(false, 0, 0, 0, 0);
-        }
-
-        long usedTokens = readCounter(buildQuotaKey(scope, userId));
-        long requestCount = readCounter(buildMetricKey(scope, userId));
+    private QuotaView buildQuotaView(UsageQuotaProperties.DailyTokenQuota quota, PrimitiveIterator.OfLong values) {
+        long usedTokens = values.nextLong();
+        long requestCount = values.nextLong();
         long limitTokens = quota.getDayMaxTokens();
         long remainingTokens = Math.max(limitTokens - usedTokens, 0);
         return new QuotaView(true, usedTokens, limitTokens, remainingTokens, requestCount);
     }
 
-    private long readCounter(String key) {
-        String value = stringRedisTemplate.opsForValue().get(key);
+    /** MGET 按用户依次返回聊天次数、LLM 用量和次数、Embedding 用量和次数；未启用的组不占位。 */
+    private PrimitiveIterator.OfLong readCounters(List<String> batch, String day, boolean llm, boolean embedding) {
+        List<String> keys = new ArrayList<>(batch.size() * 5);
+        for (String id : batch) {
+            keys.add(buildMetricKey("chat", id, day));
+            if (!isQuotaManaged(id)) {
+                continue;
+            }
+            if (llm) {
+                keys.add(buildQuotaKey("llm", id, day));
+                keys.add(buildMetricKey("llm", id, day));
+            }
+            if (embedding) {
+                keys.add(buildQuotaKey("embedding", id, day));
+                keys.add(buildMetricKey("embedding", id, day));
+            }
+        }
+        List<String> values = stringRedisTemplate.opsForValue().multiGet(keys);
+        return IntStream.range(0, keys.size())
+                .mapToLong(i -> parseCounter(keys.get(i), values == null ? null : values.get(i)))
+                .iterator();
+    }
+
+    private long parseCounter(String key, String value) {
         if (value == null || value.isBlank()) {
             return 0L;
         }
@@ -439,15 +466,8 @@ public class UsageQuotaService {
         return Math.max(Duration.between(LocalDateTime.now(ZoneId.systemDefault()), expireAt).getSeconds(), 86400);
     }
 
-    private boolean isQuotaManaged(String userId) {
+    protected boolean isQuotaManaged(String userId) {
         return userId != null && !userId.isBlank() && !userId.startsWith("system");
-    }
-
-    private UserUsageSnapshot emptySnapshot() {
-        return new UserUsageSnapshot(currentDay(),
-                0,
-                new QuotaView(false, 0, 0, 0, 0),
-                new QuotaView(false, 0, 0, 0, 0));
     }
 
     public record TokenReservation(
@@ -517,16 +537,16 @@ public class UsageQuotaService {
         long embeddingUsedTokens = 0L;
         long embeddingRequestCount = 0L;
 
-        for (String userId : userIds) {
-            if (!isQuotaManaged(userId)) {
-                continue;
+        for (int start = 0; start < userIds.size(); start += USER_BATCH_SIZE) {
+            var batch = userIds.subList(start, Math.min(start + USER_BATCH_SIZE, userIds.size()));
+            var values = readCounters(batch, dayString, true, true);
+            while (values.hasNext()) {
+                chatRequestCount += values.nextLong();
+                llmUsedTokens += values.nextLong();
+                llmRequestCount += values.nextLong();
+                embeddingUsedTokens += values.nextLong();
+                embeddingRequestCount += values.nextLong();
             }
-
-            chatRequestCount += readCounter(buildMetricKey("chat", userId, dayString));
-            llmUsedTokens += readCounter(buildQuotaKey("llm", userId, dayString));
-            llmRequestCount += readCounter(buildMetricKey("llm", userId, dayString));
-            embeddingUsedTokens += readCounter(buildQuotaKey("embedding", userId, dayString));
-            embeddingRequestCount += readCounter(buildMetricKey("embedding", userId, dayString));
         }
 
         return new DailyUsageAggregate(dayString, chatRequestCount, llmUsedTokens, llmRequestCount, embeddingUsedTokens, embeddingRequestCount);

@@ -4,6 +4,7 @@ import com.yizhaoqi.smartpai.config.UsageQuotaProperties;
 import com.yizhaoqi.smartpai.exception.RateLimitExceededException;
 import com.yizhaoqi.smartpai.model.DailyReqCountStat;
 import com.yizhaoqi.smartpai.model.DailyUsageStat;
+import com.yizhaoqi.smartpai.model.UserTokenIncreaseStat;
 import com.yizhaoqi.smartpai.model.UserTokenRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,9 +13,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +22,6 @@ import java.util.Map;
 public class UsageBalanceQuotaService extends UsageQuotaService {
 
     private static final Logger logger = LoggerFactory.getLogger(UsageBalanceQuotaService.class);
-    private static final DateTimeFormatter DAY_FORMATTER = DateTimeFormatter.ISO_LOCAL_DATE;
 
     private final UserTokenService userTokenService;
 
@@ -137,70 +136,72 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
 
 
     /**
-     * 获取用户使用情况快照
-     * @param userIds
-     * @return
+     * 获取用户使用情况快照（批量）。
+     * 每批从 Redis 读取余额和旧计数，MySQL 分别汇总每日聊天数、充值量及已结算请求数。
      */
+    @Override
     public Map<String, UserUsageSnapshot> getSnapshots(List<String> userIds) {
         Map<String, UserUsageSnapshot> result = new LinkedHashMap<>();
         if (userIds == null || userIds.isEmpty()) {
             return result;
         }
 
+        // system 前缀账号不参与额度管理，不触发余额初始化
+        List<String> managedIds = userIds.stream().filter(this::isQuotaManaged).toList();
+        boolean anyQuotaEnabled = properties.getLlm().isEnabled() || properties.getEmbedding().isEnabled();
+        // 两类额度均停用时只取每日聊天数，不为禁用视图引入 Redis/充值汇总的故障依赖
+        UserTokenService.UserUsageCounters counters = anyQuotaEnabled
+                ? userTokenService.getUserUsageCounters(managedIds)
+                : new UserTokenService.UserUsageCounters(Map.of(), Map.of(), Map.of(), Map.of());
+        LocalDate today = LocalDate.now();
+        Map<String, Long> chatCounts = userTokenService.getUserDailyChatCounts(userIds, today);
+
+        Map<String, UserTokenIncreaseStat> llmStats = new HashMap<>();
+        Map<String, UserTokenIncreaseStat> embeddingStats = new HashMap<>();
+        if (anyQuotaEnabled) {
+            for (UserTokenIncreaseStat stat : userTokenService.getUserIncreaseStats(managedIds)) {
+                if (stat.tokenType() == UserTokenRecord.TokenType.LLM) {
+                    llmStats.put(stat.userId(), stat);
+                } else if (stat.tokenType() == UserTokenRecord.TokenType.EMBEDDING) {
+                    embeddingStats.put(stat.userId(), stat);
+                }
+            }
+        }
+
+        String day = today.format(DAY_FORMATTER);
         for (String userId : userIds) {
             result.put(userId, new UserUsageSnapshot(
-                    currentDay(),
-                    userTokenService.getUserDailyChatCount(userId, LocalDate.now()),
-                    buildQuotaView("llm", userId, properties.getLlm()),
-                    buildQuotaView("embedding", userId, properties.getEmbedding())
+                    day,
+                    chatCounts.getOrDefault(userId, 0L),
+                    buildQuotaView(userId, properties.getLlm(),
+                            counters.llmBalances().getOrDefault(userId, 0L),
+                            llmStats.get(userId),
+                            counters.llmRequestCounts().getOrDefault(userId, 0L)),
+                    buildQuotaView(userId, properties.getEmbedding(),
+                            counters.embeddingBalances().getOrDefault(userId, 0L),
+                            embeddingStats.get(userId),
+                            counters.embeddingRequestCounts().getOrDefault(userId, 0L))
             ));
         }
         return result;
     }
 
     /**
-     * 获取用户额度视图
-     * @param scope
-     * @param userId
-     * @param quota
-     * @return
+     * 由批量取回的余额/充值总量/请求数构建额度视图；usedTokens = 总充值 - 当前余额。
      */
-    private QuotaView buildQuotaView(String scope, String userId, UsageQuotaProperties.DailyTokenQuota quota) {
+    private QuotaView buildQuotaView(String userId, UsageQuotaProperties.DailyTokenQuota quota,
+                                     long balance, UserTokenIncreaseStat stat, long cachedRequests) {
         if (!isQuotaManaged(userId) || !quota.isEnabled()) {
             return new QuotaView(false, 0, 0, 0, 0);
         }
-
-        // 用户的总token
-        long limit, balance;
-        if ("llm".equals(scope)) {
-            balance = userTokenService.getLlmTokenBalance(userId);
-            limit = userTokenService.getUserLlmTotalIncreaseTokens(userId);
-        } else {
-            balance = userTokenService.getEmbeddingTokenBalance(userId);
-            limit = userTokenService.getUserEmbeddingTotalIncreaseTokens(userId);
-        }
-        long usedTokens = limit - balance;
-        // 请求次数
-        long requestCount = userTokenService.getUserTotalRequestCount(scope, userId);
-        return new QuotaView(true, usedTokens, limit, balance, requestCount);
+        long limit = stat == null ? 0L : stat.totalAmount();
+        // Redis 重建后计数可能从零重新累加；只有缺少消费流水时才回退到旧计数。
+        long requests = stat != null && stat.settledRequests() != null ? stat.settledRequests() : cachedRequests;
+        return new QuotaView(true, limit - balance, limit, balance, requests);
     }
 
-    private String currentDay() {
-        return ZonedDateTime.now(ZoneId.systemDefault()).format(DAY_FORMATTER);
-    }
-
-    private boolean isQuotaManaged(String userId) {
-        return userId != null && !userId.isBlank() && !userId.startsWith("system");
-    }
-
-
-    /**
-     * 用于后台统计每天的使用量
-     *
-     * @param userIds
-     * @param days
-     * @return
-     */
+    /** 余额模式按流水日期聚合全体用户，缺少记录的日期补零。 */
+    @Override
     public List<DailyUsageAggregate> getDailyAggregates(List<String> userIds, int days) {
         int normalizedDays = Math.max(1, Math.min(days, properties.getRetentionDays()));
         LocalDate today = LocalDate.now(ZoneId.systemDefault());
