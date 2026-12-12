@@ -1,6 +1,7 @@
 package com.yizhaoqi.smartpai.repository;
 
 import com.yizhaoqi.smartpai.model.DailyUsageStat;
+import com.yizhaoqi.smartpai.model.UserTokenIncreaseStat;
 import com.yizhaoqi.smartpai.model.UserTokenRecord;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -41,6 +42,20 @@ public interface UserTokenRecordRepository extends JpaRepository<UserTokenRecord
             @Param("tokenType") UserTokenRecord.TokenType tokenType,
             @Param("changeType") UserTokenRecord.ChangeType changeType
     );
+
+    /**
+     * 一次汇总充值量和跨日消费请求数。没有消费流水时保留 null，以区别于已结算零次。
+     */
+    @Query("""
+            select new com.yizhaoqi.smartpai.model.UserTokenIncreaseStat(
+                r.userId, r.tokenType,
+                sum(case when r.changeType = INCREASE then r.amount else 0L end),
+                sum(case when r.changeType = CONSUME then r.requestCount end))
+            from UserTokenRecord r
+            where r.userId in :userIds
+            group by r.userId, r.tokenType
+            """)
+    List<UserTokenIncreaseStat> sumIncreaseTokensByUserIds(@Param("userIds") List<String> userIds);
 
     /**
      * 查询用户最近 N 天指定 Token 类型的消耗统计（按日期分组）

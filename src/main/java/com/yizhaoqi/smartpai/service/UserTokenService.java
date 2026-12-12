@@ -6,6 +6,7 @@ import com.yizhaoqi.smartpai.model.DailyReqCountStat;
 import com.yizhaoqi.smartpai.model.DailyUsageStat;
 import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.model.UserDailyChatCount;
+import com.yizhaoqi.smartpai.model.UserTokenIncreaseStat;
 import com.yizhaoqi.smartpai.model.UserTokenRecord;
 import com.yizhaoqi.smartpai.repository.UserDailyChatCountRepository;
 import com.yizhaoqi.smartpai.repository.UserTokenRecordRepository;
@@ -24,7 +25,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -82,18 +86,9 @@ public class UserTokenService {
         String key = buildLlmTokenKey(userId);
         String value = stringRedisTemplate.opsForValue().get(key);
         if (StringUtils.isBlank(value)) {
-            long initToken = resolveInitToken(userId, usageQuotaProperties.getLlm());
-            stringRedisTemplate.opsForValue().set(key, String.valueOf(initToken));
-            // 记录 Token 增加
-            recordTokenIncrease(userId, UserTokenRecord.TokenType.LLM, initToken, 0L, initToken, "注册赠送", null);
-            return initToken;
+            return initOrRestoreBalance(userId, UserTokenRecord.TokenType.LLM, key, usageQuotaProperties.getLlm());
         }
-        try {
-            return Long.parseLong(value);
-        } catch (NumberFormatException e) {
-            logger.warn("无法解析 LLM Token 余额：userId={}, value={}", userId, value);
-            return 0L;
-        }
+        return parseCounter(value);
     }
 
     /**
@@ -106,18 +101,44 @@ public class UserTokenService {
         String key = buildEmbeddingTokenKey(userId);
         String value = stringRedisTemplate.opsForValue().get(key);
         if (StringUtils.isBlank(value)) {
-            long initToken = resolveInitToken(userId, usageQuotaProperties.getEmbedding());
-            stringRedisTemplate.opsForValue().set(key, String.valueOf(initToken));
-            // 添加 Embedding Token 增加记录
-            recordTokenIncrease(userId, UserTokenRecord.TokenType.EMBEDDING, initToken, 0L, initToken, "注册赠送", null);
-            return initToken;
+            return initOrRestoreBalance(userId, UserTokenRecord.TokenType.EMBEDDING, key, usageQuotaProperties.getEmbedding());
         }
-        try {
-            return Long.parseLong(value);
-        } catch (NumberFormatException e) {
-            logger.warn("无法解析 Embedding Token 余额：userId={}, value={}", userId, value);
-            return 0L;
+        return parseCounter(value);
+    }
+
+    /**
+     * 余额键缺失时的初始化/恢复：以 MySQL 账本为持久幂等标识。
+     * 无账本才首次赠送（SETNX 防并发 + 写账失败删键补偿）；
+     * 有账本说明键丢失，按 充值-消费 恢复余额，不再重复赠送。
+     */
+    private long initOrRestoreBalance(String userId, UserTokenRecord.TokenType tokenType,
+                                      String key, UsageQuotaProperties.DailyTokenQuota quota) {
+        long increase = userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
+                userId, tokenType, UserTokenRecord.ChangeType.INCREASE);
+        long consume = userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
+                userId, tokenType, UserTokenRecord.ChangeType.CONSUME);
+
+        if (increase == 0 && consume == 0) {
+            long initToken = resolveInitToken(userId, quota);
+            if (Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(initToken)))) {
+                try {
+                    recordTokenIncreaseOrThrow(userId, tokenType, initToken, 0L, initToken, "注册赠送", null);
+                } catch (RuntimeException e) {
+                    // 写账失败补偿：删掉余额键，让下次请求重走完整赠送流程，避免有余额无流水
+                    stringRedisTemplate.delete(key);
+                    throw e;
+                }
+                return initToken;
+            }
+            return parseCounter(stringRedisTemplate.opsForValue().get(key));
         }
+
+        long restored = Math.max(increase - consume, 0);
+        if (Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(restored)))) {
+            logger.info("按账本恢复 Token 余额：userId={}, type={}, balance={}", userId, tokenType, restored);
+            return restored;
+        }
+        return parseCounter(stringRedisTemplate.opsForValue().get(key));
     }
 
     /**
@@ -361,23 +382,34 @@ public class UserTokenService {
                                      String reason,
                                      String remark) {
         try {
-            UserTokenRecord record = new UserTokenRecord();
-            record.setUserId(userId);
-            record.setRecordDate(LocalDate.now());
-            record.setTokenType(tokenType);
-            record.setChangeType(UserTokenRecord.ChangeType.INCREASE);
-            record.setAmount(amount);
-            record.setBalanceBefore(balanceBefore);
-            record.setBalanceAfter(balanceAfter);
-            record.setReason(reason == null ? "" : reason);
-            record.setRemark(remark == null ? "" : remark);
-            record.setRequestCount(0L);
-
-            userTokenRecordRepository.save(record);
-            logger.debug("记录 Token 增加：userId={}, type={}, amount={}", userId, tokenType, amount);
+            recordTokenIncreaseOrThrow(userId, tokenType, amount, balanceBefore, balanceAfter, reason, remark);
         } catch (Exception e) {
             logger.error("记录 Token 增加失败：userId={}, type={}, amount={}", userId, tokenType, amount, e);
         }
+    }
+
+    // 赠送等需要账实一致的路径用这个变体：写账失败上抛由调用方补偿
+    private void recordTokenIncreaseOrThrow(String userId,
+                                            UserTokenRecord.TokenType tokenType,
+                                            Long amount,
+                                            Long balanceBefore,
+                                            Long balanceAfter,
+                                            String reason,
+                                            String remark) {
+        UserTokenRecord record = new UserTokenRecord();
+        record.setUserId(userId);
+        record.setRecordDate(LocalDate.now());
+        record.setTokenType(tokenType);
+        record.setChangeType(UserTokenRecord.ChangeType.INCREASE);
+        record.setAmount(amount);
+        record.setBalanceBefore(balanceBefore);
+        record.setBalanceAfter(balanceAfter);
+        record.setReason(reason == null ? "" : reason);
+        record.setRemark(remark == null ? "" : remark);
+        record.setRequestCount(0L);
+
+        userTokenRecordRepository.save(record);
+        logger.debug("记录 Token 增加：userId={}, type={}, amount={}", userId, tokenType, amount);
     }
 
     /**
@@ -465,6 +497,115 @@ public class UserTokenService {
     public long getUserDailyChatCount(String userId, LocalDate day) {
         Optional<UserDailyChatCount> record = userDailyChatCountRepository.findByUserIdAndRecordDate(userId, day);
         return record.map(UserDailyChatCount::getChatRequestCount).orElse(0L);
+    }
+
+    /**
+     * 批量获取多个用户指定日期的聊天次数，缺失的用户不出现在结果中（视为 0）。
+     */
+    public Map<String, Long> getUserDailyChatCounts(List<String> userIds, LocalDate day) {
+        Map<String, Long> result = new HashMap<>();
+        if (userIds == null || userIds.isEmpty()) {
+            return result;
+        }
+        for (List<String> batch : partition(userIds)) {
+            for (UserDailyChatCount record : userDailyChatCountRepository.findByUserIdInAndRecordDate(batch, day)) {
+                result.put(record.getUserId(), record.getChatRequestCount());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 批量获取多个用户各 Token 类型的充值总量统计（分组查询，避免逐用户 SUM）。
+     */
+    public List<UserTokenIncreaseStat> getUserIncreaseStats(List<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        List<UserTokenIncreaseStat> result = new ArrayList<>();
+        for (List<String> batch : partition(userIds)) {
+            result.addAll(userTokenRecordRepository.sumIncreaseTokensByUserIds(batch));
+        }
+        return result;
+    }
+
+    /**
+     * 批量读取用户余额与请求次数计数器：每用户 4 个 key 合并为一次 MGET（按批分片）。
+     * 远端 Redis 走隧道时单次往返数百毫秒，批量读取把 N 个用户的几十次串行往返压缩为每批一次。
+     * 余额 key 缺失且对应额度启用时，回退到单用户初始化路径（首次访问赠送初始额度并落库）；
+     * 额度停用时不触发初始化，与旧版逐用户视图的语义一致。
+     */
+    public UserUsageCounters getUserUsageCounters(List<String> userIds) {
+        Map<String, Long> llmBalances = new HashMap<>();
+        Map<String, Long> embeddingBalances = new HashMap<>();
+        Map<String, Long> llmRequestCounts = new HashMap<>();
+        Map<String, Long> embeddingRequestCounts = new HashMap<>();
+        if (userIds == null || userIds.isEmpty()) {
+            return new UserUsageCounters(llmBalances, embeddingBalances, llmRequestCounts, embeddingRequestCounts);
+        }
+
+        boolean llmEnabled = usageQuotaProperties.getLlm().isEnabled();
+        boolean embeddingEnabled = usageQuotaProperties.getEmbedding().isEnabled();
+
+        for (List<String> batch : partition(userIds)) {
+            List<String> keys = new ArrayList<>(batch.size() * 4);
+            for (String userId : batch) {
+                keys.add(buildLlmTokenKey(userId));
+                keys.add(buildEmbeddingTokenKey(userId));
+                keys.add(buildQuotaKey("llm", userId));
+                keys.add(buildQuotaKey("embedding", userId));
+            }
+            List<String> values = stringRedisTemplate.opsForValue().multiGet(keys);
+
+            for (int i = 0; i < batch.size(); i++) {
+                String userId = batch.get(i);
+                String llmBalance = values == null ? null : values.get(i * 4);
+                String embeddingBalance = values == null ? null : values.get(i * 4 + 1);
+                llmBalances.put(userId, StringUtils.isBlank(llmBalance)
+                        ? (llmEnabled ? getLlmTokenBalance(userId) : 0L)
+                        : parseCounter(llmBalance));
+                embeddingBalances.put(userId, StringUtils.isBlank(embeddingBalance)
+                        ? (embeddingEnabled ? getEmbeddingTokenBalance(userId) : 0L)
+                        : parseCounter(embeddingBalance));
+                llmRequestCounts.put(userId, parseCounter(values == null ? null : values.get(i * 4 + 2)));
+                embeddingRequestCounts.put(userId, parseCounter(values == null ? null : values.get(i * 4 + 3)));
+            }
+        }
+        return new UserUsageCounters(llmBalances, embeddingBalances, llmRequestCounts, embeddingRequestCounts);
+    }
+
+    // 批量查询分片上限：防止 MGET 阻塞 Redis 单线程、IN 列表过长拖慢 MySQL
+    private static final int BATCH_SIZE = 500;
+
+    private static List<List<String>> partition(List<String> userIds) {
+        List<List<String>> batches = new ArrayList<>();
+        for (int from = 0; from < userIds.size(); from += BATCH_SIZE) {
+            batches.add(userIds.subList(from, Math.min(from + BATCH_SIZE, userIds.size())));
+        }
+        return batches;
+    }
+
+    private long parseCounter(String value) {
+        if (StringUtils.isBlank(value)) {
+            return 0L;
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            logger.warn("无法解析 usage counter：value={}", value);
+            return 0L;
+        }
+    }
+
+    /**
+     * 用户用量计数器批量读取结果：LLM/Embedding 余额与累计请求次数，按 userId 索引。
+     */
+    public record UserUsageCounters(
+            Map<String, Long> llmBalances,
+            Map<String, Long> embeddingBalances,
+            Map<String, Long> llmRequestCounts,
+            Map<String, Long> embeddingRequestCounts
+    ) {
     }
 
     public void updateUserDailyChatCount(String userId, LocalDate day) {

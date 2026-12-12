@@ -26,6 +26,11 @@ public interface UserDailyChatCountRepository extends JpaRepository<UserDailyCha
     Optional<UserDailyChatCount> findByUserIdAndRecordDate(String userId, LocalDate recordDate);
 
     /**
+     * 批量查找多个用户指定日期的对话记录（用户列表批量取每日聊天数，避免逐用户查询）
+     */
+    List<UserDailyChatCount> findByUserIdInAndRecordDate(List<String> userIds, LocalDate recordDate);
+
+    /**
      * 查询用户最近 N 天指定 Token 类型的消耗统计（按日期分组）
      */
     @Query("SELECT new com.yizhaoqi.smartpai.model.DailyReqCountStat( " +
