@@ -30,8 +30,9 @@ public class StoreDashboardService {
     @Transactional(readOnly = true)
     public StoreDashboardView getSummary() {
         LocalDate today = LocalDate.now();
-        var risks = stockRepository.countRisks();
-        var sales = salesBillRepository.summarizeSales(today, today);
+        // 库存风险取当前快照，只有销售额和账单数限定为今天。
+        StoreInventoryStockRepository.RiskCounts risks = stockRepository.countRisks();
+        StoreSalesBillRepository.SalesTotals sales = salesBillRepository.summarizeSales(today, today);
 
         return new StoreDashboardView(
                 productRepository.count(),

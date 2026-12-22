@@ -18,11 +18,12 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * Read-only business query facade for AI tools and future APIs.
@@ -52,91 +53,126 @@ public class StoreQueryService {
 
     @Transactional(readOnly = true)
     public QueryResult<ProductView> queryProducts(ProductQuery query) {
-        int limit = resolveLimit(query == null ? null : query.limit());
-        List<ProductView> products = productRepository.searchProducts(
-                        trimToNull(query == null ? null : query.sku()),
-                        trimToNull(query == null ? null : query.keyword()),
-                        trimToNull(query == null ? null : query.brand()),
-                        trimToNull(query == null ? null : query.model()),
-                        query == null ? null : query.category(),
-                        PageRequest.of(0, limit)
-                )
-                .stream()
-                .map(this::toProductView)
-                .toList();
+        int limit = DEFAULT_LIMIT;
+        String sku = null;
+        String keyword = null;
+        String brand = null;
+        String model = null;
+        StoreProduct.ProductCategory category = null;
+        if (query != null) {
+            limit = resolveLimit(query.limit());
+            sku = trimToNull(query.sku());
+            keyword = trimToNull(query.keyword());
+            brand = trimToNull(query.brand());
+            model = trimToNull(query.model());
+            category = query.category();
+        }
+        List<StoreProduct> records = productRepository.searchProducts(sku, keyword, brand, model, category,
+                PageRequest.of(0, limit));
+        List<ProductView> products = records.stream().map(this::toProductView).toList();
         return result("store_product", "商品档案", products, limit, this::formatProduct);
     }
 
     @Transactional(readOnly = true)
     public QueryResult<InventoryView> queryInventory(InventoryQuery query) {
-        int limit = resolveLimit(query == null ? null : query.limit());
-        boolean warningOnly = query != null && Boolean.TRUE.equals(query.warningOnly());
-        List<StoreInventoryStock> stocks = stockRepository.searchStocks(
-                trimToNull(query == null ? null : query.sku()),
-                query == null ? null : query.status(),
-                warningOnly,
-                PageRequest.of(0, limit)
-        );
-        Map<String, StoreProduct> productsBySku = findProductsBySku(stocks.stream()
-                .map(StoreInventoryStock::getProductSku)
-                .distinct()
-                .toList());
-        List<InventoryView> inventory = stocks.stream()
-                .map(stock -> toInventoryView(stock, productsBySku.get(stock.getProductSku())))
-                .toList();
-        return result("store_inventory_stock", "实时库存", inventory, limit, this::formatInventory);
+        int limit = DEFAULT_LIMIT;
+        boolean warningOnly = false;
+        String sku = null;
+        StoreInventoryStock.StockStatus status = null;
+        if (query != null) {
+            limit = resolveLimit(query.limit());
+            warningOnly = Boolean.TRUE.equals(query.warningOnly());
+            sku = trimToNull(query.sku());
+            status = query.status();
+        }
+        List<StoreInventoryStock> stocks = stockRepository.searchStocks(sku, status, warningOnly, PageRequest.of(0, limit));
+
+        // 商品档案按 SKU 去重批量读取，库存仍逐条展示。
+        LinkedHashSet<String> skuSet = new LinkedHashSet<>();
+        for (StoreInventoryStock stock : stocks) {
+            skuSet.add(stock.getProductSku());
+        }
+        Map<String, StoreProduct> productsBySku = findProductsBySku(new ArrayList<>(skuSet));
+        List<InventoryView> inventory = new ArrayList<>(stocks.size());
+        for (StoreInventoryStock stock : stocks) {
+            StoreProduct product = productsBySku.get(stock.getProductSku());
+            inventory.add(toInventoryView(stock, product));
+        }
+        return result("store_inventory_stock", "实时库存", List.copyOf(inventory), limit, this::formatInventory);
     }
 
     @Transactional(readOnly = true)
     public QueryResult<StockFlowView> queryStockFlows(StockFlowQuery query) {
-        DateRange range = resolveDateRange(query == null ? null : query.startDate(), query == null ? null : query.endDate());
-        int limit = resolveLimit(query == null ? null : query.limit());
-        List<StockFlowView> flows = ledgerRepository.searchLedgers(
-                        trimToNull(query == null ? null : query.sku()),
-                        trimToNull(query == null ? null : query.businessOrderNo()),
-                        query == null ? null : query.changeType(),
-                        range.startDate().atStartOfDay(),
-                        range.endDate().plusDays(1).atStartOfDay(),
-                        PageRequest.of(0, limit)
-                )
-                .stream()
-                .map(this::toStockFlowView)
-                .toList();
+        LocalDate startDate = null;
+        LocalDate endDate = null;
+        int limit = DEFAULT_LIMIT;
+        String sku = null;
+        String businessOrderNo = null;
+        StoreInventoryLedger.ChangeType changeType = null;
+        if (query != null) {
+            startDate = query.startDate();
+            endDate = query.endDate();
+            limit = resolveLimit(query.limit());
+            sku = trimToNull(query.sku());
+            businessOrderNo = trimToNull(query.businessOrderNo());
+            changeType = query.changeType();
+        }
+        DateRange range = resolveDateRange(startDate, endDate);
+        // 按操作时间过滤，结束边界取次日零点，覆盖结束日期全天。
+        LocalDateTime startInclusive = range.startDate().atStartOfDay();
+        LocalDateTime endExclusive = range.endDate().plusDays(1).atStartOfDay();
+        List<StoreInventoryLedger> records = ledgerRepository.searchLedgers(sku, businessOrderNo, changeType,
+                startInclusive, endExclusive, PageRequest.of(0, limit));
+        List<StockFlowView> flows = records.stream().map(this::toStockFlowView).toList();
         return result("store_inventory_ledger", "库存流水", flows, limit, this::formatStockFlow);
     }
 
     @Transactional(readOnly = true)
     public QueryResult<SalesBillView> querySalesBills(SalesBillQuery query) {
-        String customerPhone = trimToNull(query == null ? null : query.customerPhone());
-        String customerName = trimToNull(query == null ? null : query.customerName());
-        String billNo = trimToNull(query == null ? null : query.billNo());
+        String customerPhone = null;
+        String customerName = null;
+        String billNo = null;
+        LocalDate startDate = null;
+        LocalDate endDate = null;
+        Integer requestedLimit = null;
+        if (query != null) {
+            customerPhone = trimToNull(query.customerPhone());
+            customerName = trimToNull(query.customerName());
+            billNo = trimToNull(query.billNo());
+            startDate = query.startDate();
+            endDate = query.endDate();
+            requestedLimit = query.limit();
+        }
+        // 客户姓名仅用于辅助过滤，必须提供手机号或账单号才能查询销售明细。
         if (!StringUtils.hasText(customerPhone) && !StringUtils.hasText(billNo)) {
             throw new CustomException("STORE_QUERY_CUSTOMER_PHONE_REQUIRED", HttpStatus.BAD_REQUEST);
         }
 
-        DateRange range = resolveDateRange(query == null ? null : query.startDate(), query == null ? null : query.endDate());
-        int limit = resolveLimit(query == null ? null : query.limit());
-        List<SalesBillView> bills = salesBillRepository.searchBills(
-                        customerPhone,
-                        customerName,
-                        billNo,
-                        range.startDate(),
-                        range.endDate(),
-                        PageRequest.of(0, limit)
-                )
-                .stream()
-                .map(this::toSalesBillView)
-                .toList();
+        DateRange range = resolveDateRange(startDate, endDate);
+        int limit = resolveLimit(requestedLimit);
+        List<StoreSalesBill> records = salesBillRepository.searchBills(customerPhone, customerName, billNo,
+                range.startDate(), range.endDate(), PageRequest.of(0, limit));
+        List<SalesBillView> bills = records.stream().map(this::toSalesBillView).toList();
         return result("store_sales_bill", "销售账单", bills, limit, this::formatSalesBill);
     }
 
     @Transactional(readOnly = true)
     public QueryResult<StoreStatsView> queryStoreStats(StoreStatsQuery query) {
-        DateRange range = resolveDateRange(query == null ? null : query.startDate(), query == null ? null : query.endDate());
-        String dimension = query == null ? null : trimToNull(query.dimension());
+        LocalDate startDate = null;
+        LocalDate endDate = null;
+        String dimension = null;
+        if (query != null) {
+            startDate = query.startDate();
+            endDate = query.endDate();
+            dimension = trimToNull(query.dimension());
+        }
+        if (dimension == null) {
+            dimension = "summary";
+        }
+        DateRange range = resolveDateRange(startDate, endDate);
         // 日期范围只约束销售统计；库存预警始终反映当前库存快照。
-        var sales = salesBillRepository.summarizeSales(range.startDate(), range.endDate());
-        var risks = stockRepository.countRisks();
+        StoreSalesBillRepository.SalesTotals sales = salesBillRepository.summarizeSales(range.startDate(), range.endDate());
+        StoreInventoryStockRepository.RiskCounts risks = stockRepository.countRisks();
         StoreStatsView stats = new StoreStatsView(
                 range.startDate(),
                 range.endDate(),
@@ -144,7 +180,7 @@ public class StoreQueryService {
                 sales.getActualAmount(),
                 risks.getLowStockCount(),
                 risks.getOutOfStockCount(),
-                dimension == null ? "summary" : dimension
+                dimension
         );
         return result("store_business_stats", "门店经营统计", List.of(stats), 1, false, this::formatStoreStats);
     }
@@ -253,8 +289,11 @@ public class StoreQueryService {
         if (skuList == null || skuList.isEmpty()) {
             return Map.of();
         }
-        return productRepository.findBySkuIn(skuList).stream()
-                .collect(Collectors.toMap(StoreProduct::getSku, Function.identity(), (left, right) -> left, LinkedHashMap::new));
+        Map<String, StoreProduct> productsBySku = new LinkedHashMap<>();
+        for (StoreProduct product : productRepository.findBySkuIn(skuList)) {
+            productsBySku.putIfAbsent(product.getSku(), product);
+        }
+        return productsBySku;
     }
 
     private DateRange resolveDateRange(LocalDate startDate, LocalDate endDate) {
