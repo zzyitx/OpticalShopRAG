@@ -1,6 +1,7 @@
 package com.yizhaoqi.smartpai.entity;
 
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import lombok.Data;
 
 /**
@@ -21,6 +22,14 @@ public class EsDocument {
     private String userId;         // 上传用户ID
     private String orgTag;         // 组织标签
     private boolean isPublic;      // 是否公开
+
+    /**
+     * 反序列化时通过 @JsonAlias 兼容旧索引中的 isPublic 字段，当前字段名为 public。
+     */
+    @JsonAlias("isPublic")
+    public void setPublic(boolean published) {
+        this.isPublic = published;
+    }
 
     /**
      * 默认构造函数，用于Jackson反序列化

@@ -81,8 +81,7 @@ class UserServiceTest {
         Set<String> savedOrgTags = new HashSet<>(Arrays.asList(savedUser.getOrgTags().split(",")));
         assertEquals(Set.of("DEFAULT", "PRIVATE_testuser"), savedOrgTags);
         assertEquals("PRIVATE_testuser", savedUser.getPrimaryOrg());
-        verify(orgTagCacheService).cacheUserOrgTags("testuser", List.of("DEFAULT", "PRIVATE_testuser"));
-        verify(orgTagCacheService).cacheUserPrimaryOrg("testuser", "PRIVATE_testuser");
+        verify(orgTagCacheService).invalidateUserAfterCommit("testuser");
         verify(inviteCodeService, never()).consume(anyString(), anyString());
     }
 

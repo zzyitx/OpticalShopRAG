@@ -1,46 +1,61 @@
 package com.yizhaoqi.smartpai.service;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.FieldValue;
+import co.elastic.clients.elasticsearch._types.KnnQuery;
+import co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery;
+import co.elastic.clients.elasticsearch._types.query_dsl.MatchQuery;
+import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
+import co.elastic.clients.elasticsearch._types.query_dsl.TermQuery;
+import co.elastic.clients.elasticsearch._types.query_dsl.TermsQuery;
+import co.elastic.clients.elasticsearch._types.query_dsl.TermsQueryField;
+import co.elastic.clients.elasticsearch.core.SearchRequest;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
+import co.elastic.clients.elasticsearch.core.search.Hit;
+import co.elastic.clients.elasticsearch.core.search.Rescore;
+import co.elastic.clients.elasticsearch.core.search.RescoreQuery;
 import com.yizhaoqi.smartpai.client.EmbeddingClient;
 import com.yizhaoqi.smartpai.entity.EsDocument;
 import com.yizhaoqi.smartpai.entity.SearchResult;
-import com.yizhaoqi.smartpai.model.User;
-import com.yizhaoqi.smartpai.exception.CustomException;
-import com.yizhaoqi.smartpai.repository.UserRepository;
-import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import com.yizhaoqi.smartpai.model.FileUpload;
+import com.yizhaoqi.smartpai.model.User;
+import com.yizhaoqi.smartpai.repository.FileUploadRepository;
+import com.yizhaoqi.smartpai.repository.UserRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
 
-import java.util.Collections;
-import java.util.List;
+import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Set;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.Set;
 
 /**
- * 混合搜索服务，结合文本匹配和向量相似度搜索
- * 支持权限过滤，确保用户只能搜索其有权限访问的文档
+ * 混合搜索服务：结合全文匹配与向量检索，并在每个召回分支中严格执行文档可见性过滤。
  */
 @Service
 public class HybridSearchService {
 
     private static final Logger logger = LoggerFactory.getLogger(HybridSearchService.class);
+    private static final String KNOWLEDGE_INDEX = "knowledge_base";
+    private static final int KNN_RECALL_MULTIPLIER = 30;
+    private static final double RESCORE_QUERY_WEIGHT = 0.2d;
+    private static final double RESCORE_BM25_WEIGHT = 1.0d;
+    private static final double TEXT_ONLY_MIN_SCORE = 0.3d;
 
     @Autowired
     private ElasticsearchClient esClient;
 
     @Autowired
     private EmbeddingClient embeddingClient;
-
-    @Autowired
-    private UserService userService;
 
     @Autowired
     private UserRepository userRepository;
@@ -52,346 +67,290 @@ public class HybridSearchService {
     private FileUploadRepository fileUploadRepository;
 
     /**
-     * 使用文本匹配和向量相似度进行混合搜索，支持权限过滤
-     * 该方法确保用户只能搜索其有权限访问的文档（自己的文档、公开文档、所属组织的文档）
-     *
-     * @param query  查询字符串
-     * @param userId 用户ID
-     * @param topK   返回结果数量
-     * @return 搜索结果列表
+     * 按当前用户权限执行混合搜索，仅返回本人文档、公开文档及所属组织文档。
      */
     public List<SearchResult> searchWithPermission(String query, String userId, int topK) {
-        logger.debug("开始带权限搜索，查询: {}, 用户ID: {}", query, userId);
-        
         try {
-            // 获取用户有效的组织标签（包含层级关系）
-            List<String> userEffectiveTags = getUserEffectiveOrgTags(userId);
-            logger.debug("用户 {} 的有效组织标签: {}", userId, userEffectiveTags);
-
-            // 获取用户的数据库ID用于权限过滤
-            String userDbId = getUserDbId(userId);
-            logger.debug("用户 {} 的数据库ID: {}", userId, userDbId);
-
-            // 生成查询向量
-            final List<Float> queryVector = embedToVectorList(query, userId);
-
-            // 如果向量生成失败，仅使用文本匹配
-            if (queryVector == null) {
-                logger.warn("向量生成失败，仅使用文本匹配进行搜索");
-                return textOnlySearchWithPermission(query, userDbId, userEffectiveTags, topK);
-            }
-
-            logger.debug("向量生成成功，开始执行混合搜索 KNN");
-
-            SearchResponse<EsDocument> response = esClient.search(s -> {
-                        s.index("knowledge_base");
-                        // KNN 召回
-                        int recallK = topK * 30; // KNN 召回窗口
-                        s.knn(kn -> kn
-                                .field("vector")
-                                .queryVector(queryVector)
-                                .k(recallK)
-                                .numCandidates(recallK)
-                        );
-                        // 必须命中关键词 + 权限过滤
-                        s.query(q -> q.bool(b -> b
-                                .must(mst -> mst.match(m -> m.field("textContent").query(query)))
-                                .filter(f -> f.bool(bf -> bf
-                                        // 条件1: 用户可访问自己的文档
-                                        .should(s1 -> s1.term(t -> t.field("userId").value(userDbId)))
-                                        // 条件2: 公开文档
-                                        .should(s2 -> s2.term(t -> t.field("public").value(true)))
-                                        // 条件3: 组织标签
-                                        .should(s3 -> {
-                                            if (userEffectiveTags.isEmpty()) {
-                                                return s3.matchNone(mn -> mn);
-                                            } else if (userEffectiveTags.size() == 1) {
-                                                return s3.term(t -> t.field("orgTag").value(userEffectiveTags.get(0)));
-                                            } else {
-                                                return s3.bool(inner -> {
-                                                    userEffectiveTags.forEach(tag -> inner.should(sh2 -> sh2.term(t -> t.field("orgTag").value(tag))));
-                                                    return inner;
-                                                });
-                                            }
-                                        })
-                                ))
-                        ));
-
-                        // 第二阶段 BM25 rescore
-                        s.rescore(r -> r
-                                .windowSize(recallK)
-                                .query(rq -> rq
-                                        .queryWeight(0.2d)               // 保留部分 KNN 分
-                                        .rescoreQueryWeight(1.0d)        // BM25 主导
-                                        .query(rqq -> rqq.match(m -> m
-                                                .field("textContent")
-                                                .query(query)
-                                                .operator(Operator.And)
-                                        ))
-                                )
-                        );
-                        s.size(topK);
-                        return s;
-                    }, EsDocument.class);
-
-            logger.debug("Elasticsearch查询执行完成，命中数量: {}, 最大分数: {}", 
-                response.hits().total().value(), response.hits().maxScore());
-
-            List<SearchResult> results = response.hits().hits().stream()
-                    .map(hit -> {
-                        assert hit.source() != null;
-                        logger.debug("搜索结果 - 文件: {}, 块: {}, 分数: {}, 内容: {}", 
-                            hit.source().getFileMd5(), hit.source().getChunkId(), hit.score(), 
-                            hit.source().getTextContent().substring(0, Math.min(50, hit.source().getTextContent().length())));
-                        return new SearchResult(
-                                hit.source().getFileMd5(),
-                                hit.source().getChunkId(),
-                                hit.source().getTextContent(),
-                                hit.score(),
-                                hit.source().getUserId(),
-                                hit.source().getOrgTag(),
-                                hit.source().isPublic(),
-                                null,
-                                hit.source().getPageNumber(),
-                                hit.source().getAnchorText(),
-                                "HYBRID",
-                                hit.source().getTextContent()
-                        );
-                    })
-                    .toList();
-
-            logger.debug("返回搜索结果数量: {}", results.size());
-            attachFileNames(results);
-            return results;
+            User user = resolveUser(userId);
+            List<String> effectiveOrgTags = orgTagCacheService.getUserEffectiveOrgTags(user);
+            String ownerUserId = user.getId().toString();
+            return searchVisible(query, topK, userId, ownerUserId, effectiveOrgTags);
         } catch (Exception e) {
             logger.error("带权限的搜索失败", e);
-            // 发生异常时尝试使用纯文本搜索作为后备方案
-            try {
-                logger.info("尝试使用纯文本搜索作为后备方案");
-                return textOnlySearchWithPermission(query, getUserDbId(userId), getUserEffectiveOrgTags(userId), topK);
-            } catch (Exception fallbackError) {
-                logger.error("后备搜索也失败", fallbackError);
-                return Collections.emptyList();
-            }
+            return Collections.emptyList();
         }
     }
 
     /**
-     * 仅使用文本匹配的带权限搜索方法
-     */
-    private List<SearchResult> textOnlySearchWithPermission(String query, String userDbId, List<String> userEffectiveTags, int topK) {
-        try {
-            logger.debug("开始执行纯文本搜索，用户数据库ID: {}, 标签: {}", userDbId, userEffectiveTags);
-
-            SearchResponse<EsDocument> response = esClient.search(s -> s
-                    .index("knowledge_base")
-                    .query(q -> q
-                            .bool(b -> b
-                                    // 匹配内容相关性
-                                    .must(m -> m
-                                            .match(ma -> ma
-                                                    .field("textContent")
-                                                    .query(query)
-                                            )
-                                    )
-                                    // 权限过滤
-                                    .filter(f -> f
-                                            .bool(bf -> bf
-                                                    // 条件1: 用户可以访问自己的文档
-                                                    .should(s1 -> s1
-                                                            .term(t -> t
-                                                                    .field("userId")
-                                                                    .value(userDbId)
-                                                            )
-                                                    )
-                                                    // 条件2: 用户可以访问公开的文档
-                                                    .should(s2 -> s2
-                                                            .term(t -> t
-                                                                    .field("public")
-                                                                    .value(true)
-                                                            )
-                                                    )
-                                                    // 条件3: 用户可以访问其所属组织的文档（包含层级关系）
-                                                    .should(s3 -> {
-                                                        if (userEffectiveTags.isEmpty()) {
-                                                            return s3.matchNone(mn -> mn);
-                                                        } else if (userEffectiveTags.size() == 1) {
-                                                            // 单个标签使用 term 查询
-                                                            return s3.term(t -> t
-                                                                    .field("orgTag")
-                                                                    .value(userEffectiveTags.get(0))
-                                                            );
-                                                        } else {
-                                                            // 多个标签使用 bool should 组合多个 term 查询
-                                                            return s3.bool(innerBool -> {
-                                                                userEffectiveTags.forEach(tag ->
-                                                                        innerBool.should(sh -> sh.term(t -> t
-                                                                                .field("orgTag")
-                                                                                .value(tag)
-                                                                        ))
-                                                                );
-                                                                return innerBool;
-                                                            });
-                                                        }
-                                                    })
-                                            )
-                                    )
-                            )
-                    )
-                    .minScore(0.3d)
-                    .size(topK),
-                    EsDocument.class
-            );
-
-            logger.debug("纯文本查询执行完成，命中数量: {}, 最大分数: {}", 
-                response.hits().total().value(), response.hits().maxScore());
-
-            List<SearchResult> results = response.hits().hits().stream()
-                    .map(hit -> {
-                        assert hit.source() != null;
-                        logger.debug("纯文本搜索结果 - 文件: {}, 块: {}, 分数: {}, 内容: {}", 
-                            hit.source().getFileMd5(), hit.source().getChunkId(), hit.score(), 
-                            hit.source().getTextContent().substring(0, Math.min(50, hit.source().getTextContent().length())));
-                        return new SearchResult(
-                                hit.source().getFileMd5(),
-                                hit.source().getChunkId(),
-                                hit.source().getTextContent(),
-                                hit.score(),
-                                hit.source().getUserId(),
-                                hit.source().getOrgTag(),
-                                hit.source().isPublic(),
-                                null,
-                                hit.source().getPageNumber(),
-                                hit.source().getAnchorText(),
-                                "TEXT_ONLY",
-                                hit.source().getTextContent()
-                        );
-                    })
-                    .toList();
-
-            logger.debug("返回纯文本搜索结果数量: {}", results.size());
-            attachFileNames(results);
-            return results;
-        } catch (Exception e) {
-            logger.error("纯文本搜索失败", e);
-            return new ArrayList<>();
-        }
-    }
-
-    /**
-     * 原始搜索方法，不包含权限过滤，保留向后兼容性
+     * 无用户身份的旧入口，仅检索公开文档。
      */
     public List<SearchResult> search(String query, int topK) {
+        return searchVisible(query, topK, "system", null, Collections.emptyList());
+    }
+
+    private User resolveUser(String identifier) {
+        Optional<User> userOptional;
         try {
-            logger.debug("开始混合检索，查询: {}, topK: {}", query, topK);
-            logger.warn("使用了没有权限过滤的搜索方法，建议使用 searchWithPermission 方法");
-
-            // 生成查询向量
-            final List<Float> queryVector = embedToVectorList(query, "system");
-            
-            // 如果向量生成失败，仅使用文本匹配
-            if (queryVector == null) {
-                logger.warn("向量生成失败，仅使用文本匹配进行搜索");
-                return textOnlySearch(query, topK);
-            }
-
-            SearchResponse<EsDocument> response = esClient.search(s -> {
-                        s.index("knowledge_base");
-                        int recallK = topK * 30;
-                        s.knn(kn -> kn
-                                .field("vector")
-                                .queryVector(queryVector)
-                                .k(recallK)
-                                .numCandidates(recallK)
-                        );
-
-                        // 过滤仅保留包含关键词的文本
-                        s.query(q -> q.match(m -> m.field("textContent").query(query)));
-
-                        // rescore BM25
-                        s.rescore(r -> r
-                                .windowSize(recallK)
-                                .query(rq -> rq
-                                        .queryWeight(0.2d)
-                                        .rescoreQueryWeight(1.0d)
-                                        .query(rqq -> rqq.match(m -> m
-                                                .field("textContent")
-                                                .query(query)
-                                                .operator(Operator.And)
-                                        ))
-                                )
-                        );
-                        s.size(topK);
-                        return s;
-                    }, EsDocument.class);
-
-            return response.hits().hits().stream()
-                    .map(hit -> {
-                        assert hit.source() != null;
-                        return new SearchResult(
-                                hit.source().getFileMd5(),
-                                hit.source().getChunkId(),
-                                hit.source().getTextContent(),
-                                hit.score(),
-                                null,
-                                null,
-                                false,
-                                null,
-                                hit.source().getPageNumber(),
-                                hit.source().getAnchorText(),
-                                "HYBRID",
-                                hit.source().getTextContent()
-                        );
-                    })
-                    .toList();
-        } catch (Exception e) {
-            logger.error("搜索失败", e);
-            // 发生异常时尝试使用纯文本搜索作为后备方案
-            try {
-                logger.info("尝试使用纯文本搜索作为后备方案");
-                return textOnlySearch(query, topK);
-            } catch (Exception fallbackError) {
-                logger.error("后备搜索也失败", fallbackError);
-                throw new RuntimeException("搜索完全失败", fallbackError);
-            }
+            Long numericId = Long.parseLong(identifier);
+            userOptional = userRepository.findById(numericId);
+        } catch (NumberFormatException ignored) {
+            userOptional = userRepository.findByUsername(identifier);
         }
+
+        if (userOptional.isEmpty()) {
+            throw new NoSuchElementException("用户不存在: " + identifier);
+        }
+        return userOptional.get();
     }
 
     /**
-     * 仅使用文本匹配的搜索方法
+     * 构建公开文档过滤条件：兼容历史索引字段 isPublic 与当前字段 public。
+     * 至少一个字段显式为 true，且两个字段都不能显式为 false，才视为公开文档。
      */
-    private List<SearchResult> textOnlySearch(String query, int topK) throws Exception {
-        SearchResponse<EsDocument> response = esClient.search(s -> s
-                .index("knowledge_base")
-                .query(q -> q
-                        .match(m -> m
-                                .field("textContent")
-                                .query(query)
-                        )
-                )
-                .size(topK),
-                EsDocument.class
-        );
+    private Query buildPublicVisibilityQuery() {
+        BoolQuery.Builder publicBool = new BoolQuery.Builder();
+        publicBool.should(buildBooleanTermQuery("public", true));
+        publicBool.should(buildBooleanTermQuery("isPublic", true));
+        publicBool.minimumShouldMatch("1");
+        publicBool.mustNot(buildBooleanTermQuery("public", false));
+        publicBool.mustNot(buildBooleanTermQuery("isPublic", false));
+        return new Query.Builder().bool(publicBool.build()).build();
+    }
 
-        return response.hits().hits().stream()
-                .map(hit -> {
-                    assert hit.source() != null;
-                    return new SearchResult(
-                            hit.source().getFileMd5(),
-                            hit.source().getChunkId(),
-                            hit.source().getTextContent(),
-                            hit.score(),
-                            null,
-                            null,
-                            false,
-                            null,
-                            hit.source().getPageNumber(),
-                            hit.source().getAnchorText(),
-                            "TEXT_ONLY",
-                            hit.source().getTextContent()
-                    );
-                })
-                .toList();
+    /**
+     * 构建文档可见性过滤条件：无用户身份时仅允许公开文档；有用户身份时允许公开、本人及所属组织文档。
+     */
+    private Query buildVisibilityFilter(String ownerUserId, List<String> orgTags) {
+        Query publicQuery = buildPublicVisibilityQuery();
+        if (ownerUserId == null) {
+            return publicQuery;
+        }
+
+        BoolQuery.Builder visibilityBool = new BoolQuery.Builder();
+        visibilityBool.should(publicQuery);
+        visibilityBool.should(buildStringTermQuery("userId", ownerUserId));
+        if (orgTags != null && !orgTags.isEmpty()) {
+            visibilityBool.should(buildOrgTagsTermsQuery(orgTags));
+        }
+        visibilityBool.minimumShouldMatch("1");
+        return new Query.Builder().bool(visibilityBool.build()).build();
+    }
+
+    private Query buildBooleanTermQuery(String field, boolean value) {
+        TermQuery termQuery = new TermQuery.Builder()
+                .field(field)
+                .value(value)
+                .build();
+        return new Query.Builder().term(termQuery).build();
+    }
+
+    private Query buildStringTermQuery(String field, String value) {
+        TermQuery termQuery = new TermQuery.Builder()
+                .field(field)
+                .value(value)
+                .build();
+        return new Query.Builder().term(termQuery).build();
+    }
+
+    private Query buildOrgTagsTermsQuery(List<String> orgTags) {
+        List<FieldValue> tagFieldValues = new ArrayList<>(orgTags.size());
+        for (String tag : orgTags) {
+            tagFieldValues.add(FieldValue.of(tag));
+        }
+        TermsQueryField termsField = new TermsQueryField.Builder()
+                .value(tagFieldValues)
+                .build();
+        TermsQuery termsQuery = new TermsQuery.Builder()
+                .field("orgTag")
+                .terms(termsField)
+                .build();
+        return new Query.Builder().terms(termsQuery).build();
+    }
+
+    private Query buildTextMatchQuery(String queryText, Query visibilityFilter) {
+        MatchQuery matchQuery = new MatchQuery.Builder()
+                .field("textContent")
+                .query(queryText)
+                .build();
+        Query contentQuery = new Query.Builder().match(matchQuery).build();
+
+        BoolQuery boolQuery = new BoolQuery.Builder()
+                .must(contentQuery)
+                .filter(visibilityFilter)
+                .build();
+        return new Query.Builder().bool(boolQuery).build();
+    }
+
+    /**
+     * 构建混合检索请求：ES 会将顶层 query 与 kNN 命中取并集，因此两个召回分支都必须附加同一可见性过滤器。
+     */
+    private SearchRequest buildHybridSearchRequest(String queryText,
+                                                   int topK,
+                                                   List<Float> queryVector,
+                                                   Query textQuery,
+                                                   Query visibilityFilter) {
+        int recallK = topK * KNN_RECALL_MULTIPLIER;
+
+        KnnQuery knnQuery = new KnnQuery.Builder()
+                .field("vector")
+                .queryVector(queryVector)
+                .k(recallK)
+                .numCandidates(recallK)
+                .filter(visibilityFilter)
+                .build();
+
+        MatchQuery rescoreMatch = new MatchQuery.Builder()
+                .field("textContent")
+                .query(queryText)
+                .operator(Operator.And)
+                .build();
+        RescoreQuery rescoreQuery = new RescoreQuery.Builder()
+                .queryWeight(RESCORE_QUERY_WEIGHT)
+                .rescoreQueryWeight(RESCORE_BM25_WEIGHT)
+                .query(new Query.Builder().match(rescoreMatch).build())
+                .build();
+        Rescore rescore = new Rescore.Builder()
+                .windowSize(recallK)
+                .query(rescoreQuery)
+                .build();
+
+        return new SearchRequest.Builder()
+                .index(KNOWLEDGE_INDEX)
+                .size(topK)
+                .query(textQuery)
+                .knn(knnQuery)
+                .rescore(rescore)
+                .build();
+    }
+
+    private SearchRequest buildFallbackTextSearchRequest(int topK, Query textQuery, boolean hasOwner) {
+        SearchRequest.Builder builder = new SearchRequest.Builder()
+                .index(KNOWLEDGE_INDEX)
+                .size(topK)
+                .query(textQuery);
+        if (hasOwner) {
+            builder.minScore(TEXT_ONLY_MIN_SCORE);
+        }
+        return builder.build();
+    }
+
+    private List<SearchResult> searchVisible(String query,
+                                             int topK,
+                                             String requester,
+                                             String ownerUserId,
+                                             List<String> orgTags) {
+        Query visibilityFilter = buildVisibilityFilter(ownerUserId, orgTags);
+        Query textQuery = buildTextMatchQuery(query, visibilityFilter);
+        List<Float> queryVector = embedToVectorList(query, requester);
+
+        if (queryVector != null) {
+            SearchRequest hybridRequest = buildHybridSearchRequest(
+                    query, topK, queryVector, textQuery, visibilityFilter
+            );
+            try {
+                return executeSearchAndFilterVisibleFiles(hybridRequest, "HYBRID", ownerUserId, orgTags);
+            } catch (Exception e) {
+                logger.warn("混合检索失败，使用同一可见性条件执行文本检索", e);
+            }
+        }
+
+        SearchRequest fallbackRequest = buildFallbackTextSearchRequest(topK, textQuery, ownerUserId != null);
+        try {
+            return executeSearchAndFilterVisibleFiles(fallbackRequest, "TEXT_ONLY", ownerUserId, orgTags);
+        } catch (IOException e) {
+            throw new IllegalStateException("文本检索失败", e);
+        }
+    }
+
+    private List<SearchResult> executeSearchAndFilterVisibleFiles(SearchRequest request,
+                                                                  String mode,
+                                                                  String ownerUserId,
+                                                                  List<String> orgTags) throws IOException {
+        SearchResponse<EsDocument> response = esClient.search(request, EsDocument.class);
+        List<Hit<EsDocument>> hits = response.hits().hits();
+        if (hits.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        // 文件状态变更或索引滞后时，以 MySQL 中当前可见的上传记录为准，避免暴露同 MD5 的其他组织文件名。
+        List<String> fileMd5List = collectDistinctFileMd5s(hits);
+        Map<String, FileUpload> visibleFileMap = loadVisibleFileMap(fileMd5List, ownerUserId, orgTags);
+
+        List<SearchResult> results = new ArrayList<>();
+        for (Hit<EsDocument> hit : hits) {
+            EsDocument document = hit.source();
+            if (document == null) {
+                continue;
+            }
+            FileUpload visibleFile = visibleFileMap.get(document.getFileMd5());
+            if (visibleFile == null) {
+                continue;
+            }
+            results.add(buildSearchResult(document, visibleFile, hit.score(), mode, ownerUserId));
+        }
+        return results;
+    }
+
+    private List<String> collectDistinctFileMd5s(List<Hit<EsDocument>> hits) {
+        Set<String> md5Set = new LinkedHashSet<>();
+        for (Hit<EsDocument> hit : hits) {
+            EsDocument document = hit.source();
+            if (document != null) {
+                md5Set.add(document.getFileMd5());
+            }
+        }
+        return new ArrayList<>(md5Set);
+    }
+
+    private Map<String, FileUpload> loadVisibleFileMap(List<String> fileMd5List,
+                                                       String ownerUserId,
+                                                       List<String> orgTags) {
+        List<FileUpload> uploadedFiles = fileUploadRepository.findByFileMd5In(fileMd5List);
+        Map<String, FileUpload> visibleFileMap = new HashMap<>();
+        for (FileUpload file : uploadedFiles) {
+            if (!isFileVisibleToUser(file, ownerUserId, orgTags)) {
+                continue;
+            }
+            // 同一个 MD5 若存在多条可见记录，保留第一条命中记录
+            visibleFileMap.putIfAbsent(file.getFileMd5(), file);
+        }
+        return visibleFileMap;
+    }
+
+    private boolean isFileVisibleToUser(FileUpload file, String ownerUserId, List<String> orgTags) {
+        if (file.isPublic()) {
+            return true;
+        }
+        if (ownerUserId == null) {
+            return false;
+        }
+        if (ownerUserId.equals(file.getUserId())) {
+            return true;
+        }
+        return file.getOrgTag() != null && orgTags != null && orgTags.contains(file.getOrgTag());
+    }
+
+    private SearchResult buildSearchResult(EsDocument document,
+                                           FileUpload visibleFile,
+                                           Double score,
+                                           String mode,
+                                           String ownerUserId) {
+        String resultUserId = ownerUserId == null ? null : visibleFile.getUserId();
+        String resultOrgTag = ownerUserId == null ? null : visibleFile.getOrgTag();
+        return new SearchResult(
+                document.getFileMd5(),
+                document.getChunkId(),
+                document.getTextContent(),
+                score,
+                resultUserId,
+                resultOrgTag,
+                visibleFile.isPublic(),
+                visibleFile.getFileName(),
+                document.getPageNumber(),
+                document.getAnchorText(),
+                mode,
+                document.getTextContent()
+        );
     }
 
     /**
@@ -413,86 +372,6 @@ public class HybridSearchService {
         } catch (Exception e) {
             logger.error("生成向量失败", e);
             return null;
-        }
-    }
-    
-    /**
-     * 获取用户的有效组织标签（包含层级关系）
-     */
-    private List<String> getUserEffectiveOrgTags(String userId) {
-        logger.debug("获取用户有效组织标签，用户ID: {}", userId);
-        try {
-            // 获取用户名
-            User user;
-            try {
-                Long userIdLong = Long.parseLong(userId);
-                logger.debug("解析用户ID为Long: {}", userIdLong);
-                user = userRepository.findById(userIdLong)
-                    .orElseThrow(() -> new CustomException("User not found with ID: " + userId, HttpStatus.NOT_FOUND));
-                logger.debug("通过ID找到用户: {}", user.getUsername());
-            } catch (NumberFormatException e) {
-                // 如果userId不是数字格式，则假设它就是username
-                logger.debug("用户ID不是数字格式，作为用户名查找: {}", userId);
-                user = userRepository.findByUsername(userId)
-                    .orElseThrow(() -> new CustomException("User not found: " + userId, HttpStatus.NOT_FOUND));
-                logger.debug("通过用户名找到用户: {}", user.getUsername());
-            }
-            
-            // 通过orgTagCacheService获取用户的有效标签集合
-            List<String> effectiveTags = orgTagCacheService.getUserEffectiveOrgTags(user.getUsername());
-            logger.debug("用户 {} 的有效组织标签: {}", user.getUsername(), effectiveTags);
-            return effectiveTags;
-        } catch (Exception e) {
-            logger.error("获取用户有效组织标签失败: {}", e.getMessage(), e);
-            return Collections.emptyList(); // 返回空列表作为默认值
-        }
-    }
-
-    /**
-     * 获取用户的数据库ID用于权限过滤
-     */
-    private String getUserDbId(String userId) {
-        logger.debug("获取用户数据库ID，用户ID: {}", userId);
-        try {
-            // 获取用户名
-            User user;
-            try {
-                Long userIdLong = Long.parseLong(userId);
-                logger.debug("解析用户ID为Long: {}", userIdLong);
-                user = userRepository.findById(userIdLong)
-                    .orElseThrow(() -> new CustomException("User not found with ID: " + userId, HttpStatus.NOT_FOUND));
-                logger.debug("通过ID找到用户: {}", user.getUsername());
-                return userIdLong.toString(); // 如果输入已经是数字ID，直接返回
-            } catch (NumberFormatException e) {
-                // 如果userId不是数字格式，则假设它就是username
-                logger.debug("用户ID不是数字格式，作为用户名查找: {}", userId);
-                user = userRepository.findByUsername(userId)
-                    .orElseThrow(() -> new CustomException("User not found: " + userId, HttpStatus.NOT_FOUND));
-                logger.debug("通过用户名找到用户: {}, ID: {}", user.getUsername(), user.getId());
-                return user.getId().toString(); // 返回用户的数据库ID
-            }
-        } catch (Exception e) {
-            logger.error("获取用户数据库ID失败: {}", e.getMessage(), e);
-            throw new RuntimeException("获取用户数据库ID失败", e);
-        }
-    }
-
-    private void attachFileNames(List<SearchResult> results) {
-        if (results == null || results.isEmpty()) {
-            return;
-        }
-        try {
-            // 收集所有唯一的 fileMd5
-            Set<String> md5Set = results.stream()
-                    .map(SearchResult::getFileMd5)
-                    .collect(Collectors.toSet());
-            List<FileUpload> uploads = fileUploadRepository.findByFileMd5In(new java.util.ArrayList<>(md5Set));
-            Map<String, String> md5ToName = uploads.stream()
-                    .collect(Collectors.toMap(FileUpload::getFileMd5, FileUpload::getFileName, (existing, replacement) -> existing));
-            // 填充文件名
-            results.forEach(r -> r.setFileName(md5ToName.get(r.getFileMd5())));
-        } catch (Exception e) {
-            logger.error("补充文件名失败", e);
         }
     }
 }

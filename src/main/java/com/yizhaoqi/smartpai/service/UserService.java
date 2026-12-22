@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.Set;
-import java.util.stream.Collectors;
 import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -128,9 +127,7 @@ public class UserService {
         
         userRepository.save(user);
         
-        // 缓存组织标签信息
-        orgTagCacheService.cacheUserOrgTags(username, assignedOrgTags);
-        orgTagCacheService.cacheUserPrimaryOrg(username, privateTagId);
+        orgTagCacheService.invalidateUserAfterCommit(username);
         
         logger.info("User registered successfully with default and private organization tags: {}", username);
     }
@@ -328,7 +325,7 @@ public class UserService {
         // 获取用户的现有组织标签
         Set<String> existingTags = new HashSet<>();
         if (user.getOrgTags() != null && !user.getOrgTags().isEmpty()) {
-            existingTags = Arrays.stream(user.getOrgTags().split(",")).collect(Collectors.toSet());
+            Collections.addAll(existingTags, user.getOrgTags().split(","));
         }
         
         // 找出并保留用户的私人组织标签
@@ -345,26 +342,27 @@ public class UserService {
         String orgTagsStr = String.join(",", finalTags);
         user.setOrgTags(orgTagsStr);
         
-        // 如果用户没有主组织标签且有组织标签，则优先使用私人标签作为主组织
-        if ((user.getPrimaryOrg() == null || user.getPrimaryOrg().isEmpty()) && !finalTags.isEmpty()) {
-            if (hasPrivateTag) {
-                user.setPrimaryOrg(privateTagId);
-            } else {
-                user.setPrimaryOrg(new ArrayList<>(finalTags).get(0));
-            }
+        // 撤销当前主组织时，从仍被授权的组织中选取上传默认值。
+        if (!finalTags.contains(user.getPrimaryOrg())) {
+            user.setPrimaryOrg(selectFallbackPrimaryOrg(hasPrivateTag, privateTagId, finalTags));
         }
         
         userRepository.save(user);
         
-        // 更新缓存
-        orgTagCacheService.deleteUserOrgTagsCache(user.getUsername());
-        orgTagCacheService.cacheUserOrgTags(user.getUsername(), new ArrayList<>(finalTags));
-        // 同时清除有效标签缓存
-        orgTagCacheService.deleteUserEffectiveTagsCache(user.getUsername());
-        
-        if (user.getPrimaryOrg() != null && !user.getPrimaryOrg().isEmpty()) {
-            orgTagCacheService.cacheUserPrimaryOrg(user.getUsername(), user.getPrimaryOrg());
+        orgTagCacheService.invalidateUserAfterCommit(user.getUsername());
+    }
+
+    private String selectFallbackPrimaryOrg(boolean hasPrivateTag, String privateTagId, Set<String> finalTags) {
+        if (hasPrivateTag) {
+            return privateTagId;
         }
+        if (finalTags.isEmpty()) {
+            return null;
+        }
+        // 无私人组织时按标签 ID 的自然顺序选择，避免依赖 HashSet 的遍历顺序。
+        List<String> sortedTags = new ArrayList<>(finalTags);
+        Collections.sort(sortedTags);
+        return sortedTags.get(0);
     }
     
     /**
@@ -377,22 +375,8 @@ public class UserService {
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new CustomException("User not found", HttpStatus.NOT_FOUND));
         
-        // 尝试从缓存获取
-        List<String> orgTags = orgTagCacheService.getUserOrgTags(username);
-        String primaryOrg = orgTagCacheService.getUserPrimaryOrg(username);
-        
-        // 如果缓存中没有，则从数据库获取
-        if (orgTags == null || orgTags.isEmpty()) {
-            orgTags = Arrays.asList(user.getOrgTags().split(","));
-            // 更新缓存
-            orgTagCacheService.cacheUserOrgTags(username, orgTags);
-        }
-        
-        if (primaryOrg == null || primaryOrg.isEmpty()) {
-            primaryOrg = user.getPrimaryOrg();
-            // 更新缓存
-            orgTagCacheService.cacheUserPrimaryOrg(username, primaryOrg);
-        }
+        List<String> orgTags = OrgTagCacheService.directTags(user);
+        String primaryOrg = user.getPrimaryOrg();
         
         // 获取组织标签的详细信息
         List<Map<String, Object>> orgTagDetails = new ArrayList<>();
@@ -424,12 +408,13 @@ public class UserService {
      * @param username 用户名
      * @param primaryOrg 主组织标签
      */
+    @Transactional
     public void setUserPrimaryOrg(String username, String primaryOrg) {
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new CustomException("User not found", HttpStatus.NOT_FOUND));
         
         // 检查该组织标签是否已分配给用户
-        Set<String> userTags = Arrays.stream(user.getOrgTags().split(",")).collect(Collectors.toSet());
+        List<String> userTags = OrgTagCacheService.directTags(user);
         if (!userTags.contains(primaryOrg)) {
             throw new CustomException("Organization tag not assigned to user", HttpStatus.BAD_REQUEST);
         }
@@ -437,8 +422,7 @@ public class UserService {
         user.setPrimaryOrg(primaryOrg);
         userRepository.save(user);
         
-        // 更新缓存
-        orgTagCacheService.cacheUserPrimaryOrg(username, primaryOrg);
+        orgTagCacheService.invalidateUserAfterCommit(username);
     }
     
     /**
@@ -447,37 +431,21 @@ public class UserService {
      * @param userId 用户ID
      * @return 用户的主组织标签
      */
+    @Transactional
     public String getUserPrimaryOrg(String userId) {
-        // 先通过userId查找用户，然后获取username
         User user = resolveUser(userId);
-        
-        String username = user.getUsername();
-        
-        // 尝试从缓存获取
-        String primaryOrg = orgTagCacheService.getUserPrimaryOrg(username);
-        
-        // 如果缓存中没有，则从数据库获取
-        if (primaryOrg == null || primaryOrg.isEmpty()) {
-            primaryOrg = user.getPrimaryOrg();
-            
-            // 如果用户没有设置主组织标签，则尝试使用第一个分配的组织标签
-            if (primaryOrg == null || primaryOrg.isEmpty()) {
-                String[] tags = user.getOrgTags().split(",");
-                if (tags.length > 0) {
-                    primaryOrg = tags[0];
-                    // 更新用户的主组织标签
-                    user.setPrimaryOrg(primaryOrg);
-                    userRepository.save(user);
-                } else {
-                    // 如果用户没有任何组织标签，则使用默认标签
-                    primaryOrg = DEFAULT_ORG_TAG;
-                }
-            }
-            
-            // 更新缓存
-            orgTagCacheService.cacheUserPrimaryOrg(username, primaryOrg);
+        List<String> tags = OrgTagCacheService.directTags(user);
+        if (user.getPrimaryOrg() != null && tags.contains(user.getPrimaryOrg())) {
+            return user.getPrimaryOrg();
         }
-        
+        if (tags.isEmpty()) {
+            return DEFAULT_ORG_TAG;
+        }
+        // 兼容主组织为空或已经撤销的历史账号。
+        String primaryOrg = tags.get(0);
+        user.setPrimaryOrg(primaryOrg);
+        userRepository.save(user);
+        orgTagCacheService.invalidateUserAfterCommit(user.getUsername());
         return primaryOrg;
     }
 

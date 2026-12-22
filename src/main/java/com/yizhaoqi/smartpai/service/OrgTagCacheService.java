@@ -1,232 +1,162 @@
 package com.yizhaoqi.smartpai.service;
 
+import com.yizhaoqi.smartpai.model.OrganizationTag;
+import com.yizhaoqi.smartpai.model.User;
+import com.yizhaoqi.smartpai.repository.OrganizationTagRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import com.yizhaoqi.smartpai.model.OrganizationTag;
-import com.yizhaoqi.smartpai.repository.OrganizationTagRepository;
-
-import java.util.List;
-import java.util.Set;
-import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 
 /**
- * 组织标签缓存服务
- * 用于缓存用户组织标签信息，提高权限验证效率
+ * 组织标签权限服务：直接基于已加载的数据库成员关系计算有效组织标签，
+ * 并兼容清理旧版本遗留在 Redis 中的组织标签缓存快照。
  */
 @Service
 public class OrgTagCacheService {
-    
+
     private static final Logger logger = LoggerFactory.getLogger(OrgTagCacheService.class);
-    
     private static final String USER_ORG_TAGS_KEY_PREFIX = "user:org_tags:";
     private static final String USER_PRIMARY_ORG_KEY_PREFIX = "user:primary_org:";
     private static final String USER_EFFECTIVE_TAGS_KEY_PREFIX = "user:effective_org_tags:";
-    private static final long CACHE_TTL_HOURS = 24;
     private static final String DEFAULT_ORG_TAG = "DEFAULT";
-    
+    private static final String PRIVATE_TAG_PREFIX = "PRIVATE_";
+
     @Autowired
     private RedisTemplate<String, Object> redisTemplate;
-    
+
     @Autowired
     private OrganizationTagRepository organizationTagRepository;
-    
+
     /**
-     * 缓存用户的组织标签
-     * 
-     * @param username 用户名
-     * @param orgTags 组织标签列表
+     * 解析用户身上直接绑定的组织标签，自动去空格、去空串并保持去重后的顺序。
      */
-    public void cacheUserOrgTags(String username, List<String> orgTags) {
-        try {
-            String key = USER_ORG_TAGS_KEY_PREFIX + username;
-            redisTemplate.opsForList().rightPushAll(key, orgTags.toArray());
-            redisTemplate.expire(key, CACHE_TTL_HOURS, TimeUnit.HOURS);
-            logger.debug("Cached organization tags for user: {}", username);
-        } catch (Exception e) {
-            logger.error("Failed to cache organization tags for user: {}", username, e);
+    static List<String> directTags(User user) {
+        if (user == null || user.getOrgTags() == null || user.getOrgTags().isBlank()) {
+            return Collections.emptyList();
         }
-    }
-    
-    /**
-     * 获取用户的组织标签
-     * 
-     * @param username 用户名
-     * @return 组织标签列表
-     */
-    @SuppressWarnings("unchecked")
-    public List<String> getUserOrgTags(String username) {
-        try {
-            String key = USER_ORG_TAGS_KEY_PREFIX + username;
-            List<Object> result = redisTemplate.opsForList().range(key, 0, -1);
-            if (result != null && !result.isEmpty()) {
-                return result.stream()
-                        .map(obj -> (String) obj)
-                        .toList();
+
+        String[] rawTags = user.getOrgTags().split(",");
+        Set<String> uniqueTags = new LinkedHashSet<>();
+        for (String rawTag : rawTags) {
+            String trimmedTag = rawTag.trim();
+            if (!trimmedTag.isEmpty()) {
+                uniqueTags.add(trimmedTag);
             }
-        } catch (Exception e) {
-            logger.error("Failed to get organization tags for user: {}", username, e);
         }
-        return null;
+        return new ArrayList<>(uniqueTags);
     }
-    
+
     /**
-     * 缓存用户的主组织标签
-     * 
-     * @param username 用户名
-     * @param primaryOrg 主组织标签
+     * 计算用户的有效组织标签集合：包含直接所属的组织标签、向上继承的父组织标签以及默认组织。
      */
-    public void cacheUserPrimaryOrg(String username, String primaryOrg) {
-        try {
-            String key = USER_PRIMARY_ORG_KEY_PREFIX + username;
-            redisTemplate.opsForValue().set(key, primaryOrg);
-            redisTemplate.expire(key, CACHE_TTL_HOURS, TimeUnit.HOURS);
-            logger.debug("Cached primary organization for user: {}", username);
-        } catch (Exception e) {
-            logger.error("Failed to cache primary organization for user: {}", username, e);
+    public List<String> getUserEffectiveOrgTags(User user) {
+        Set<String> effectiveTags = new LinkedHashSet<>();
+        List<String> directTagList = directTags(user);
+        for (String directTag : directTagList) {
+            collectTagAndParents(directTag, effectiveTags);
         }
+        effectiveTags.add(DEFAULT_ORG_TAG);
+        return Collections.unmodifiableList(new ArrayList<>(effectiveTags));
     }
-    
+
     /**
-     * 获取用户的主组织标签
-     * 
-     * @param username 用户名
-     * @return 主组织标签
+     * 沿父标签链向上收集组织权限。私人空间按文件所有者授权，不参与组织继承；
+     * 若历史数据出现循环引用，遇到已收集的标签即停止。
      */
-    public String getUserPrimaryOrg(String username) {
-        try {
-            String key = USER_PRIMARY_ORG_KEY_PREFIX + username;
-            return (String) redisTemplate.opsForValue().get(key);
-        } catch (Exception e) {
-            logger.error("Failed to get primary organization for user: {}", username, e);
-            return null;
-        }
-    }
-    
-    /**
-     * 删除用户的组织标签缓存
-     * 
-     * @param username 用户名
-     */
-    public void deleteUserOrgTagsCache(String username) {
-        try {
-            String orgTagsKey = USER_ORG_TAGS_KEY_PREFIX + username;
-            String primaryOrgKey = USER_PRIMARY_ORG_KEY_PREFIX + username;
-            redisTemplate.delete(orgTagsKey);
-            redisTemplate.delete(primaryOrgKey);
-            logger.debug("Deleted organization tags cache for user: {}", username);
-        } catch (Exception e) {
-            logger.error("Failed to delete organization tags cache for user: {}", username, e);
-        }
-    }
-    
-    /**
-     * 获取用户的有效标签权限集合（包含用户直接拥有的标签及其所有父标签）
-     * 
-     * @param username 用户名
-     * @return 用户的有效标签集合
-     */
-    public List<String> getUserEffectiveOrgTags(String username) {
-        try {
-            // 从缓存获取
-            String cacheKey = USER_EFFECTIVE_TAGS_KEY_PREFIX + username;
-            List<Object> cachedTags = redisTemplate.opsForList().range(cacheKey, 0, -1);
-            
-            if (cachedTags != null && !cachedTags.isEmpty()) {
-                List<String> effectiveTags = cachedTags.stream()
-                        .map(Object::toString)
-                        .collect(Collectors.toList());
-                
-                // 确保默认标签在结果中（从缓存读取的情况）
-                if (!effectiveTags.contains(DEFAULT_ORG_TAG)) {
-                    effectiveTags.add(DEFAULT_ORG_TAG);
-                }
-                
-                return effectiveTags;
+    private void collectTagAndParents(String startTagId, Set<String> effectiveTags) {
+        String currentTagId = startTagId;
+        while (currentTagId != null && !currentTagId.isBlank()) {
+            if (currentTagId.startsWith(PRIVATE_TAG_PREFIX)) {
+                break;
             }
-            
-            // 缓存未命中，计算有效标签集合
-            List<String> userTags = getUserOrgTags(username);
-            Set<String> allEffectiveTags = new HashSet<>();
-            
-            // 如果用户有标签，添加到集合中并查找父标签
-            if (userTags != null && !userTags.isEmpty()) {
-                allEffectiveTags.addAll(userTags);
-            
-            // 查找所有父标签
-            for (String tagId : userTags) {
-                collectParentTags(tagId, allEffectiveTags);
-                }
+            if (effectiveTags.contains(currentTagId)) {
+                break;
             }
-            
-            // 确保默认标签在结果中
-            allEffectiveTags.add(DEFAULT_ORG_TAG);
-            
-            List<String> result = new ArrayList<>(allEffectiveTags);
-            
-            // 缓存结果
-            if (!result.isEmpty()) {
-                redisTemplate.opsForList().rightPushAll(cacheKey, result.toArray());
-                redisTemplate.expire(cacheKey, CACHE_TTL_HOURS, TimeUnit.HOURS);
+            effectiveTags.add(currentTagId);
+
+            Optional<OrganizationTag> tagOptional = organizationTagRepository.findByTagId(currentTagId);
+            if (tagOptional.isEmpty()) {
+                break;
             }
-            
-            return result;
-        } catch (Exception e) {
-            logger.error("Failed to get effective organization tags for user: {}", username, e);
-            // 错误情况下至少返回默认标签
-            return Collections.singletonList(DEFAULT_ORG_TAG);
+            currentTagId = tagOptional.get().getParentTag();
         }
     }
-    
+
     /**
-     * 递归收集标签的所有父标签
+     * 在事务提交后清理指定用户的旧版组织标签缓存键；若当前不在事务中则立即清理。
      */
-    private void collectParentTags(String tagId, Set<String> result) {
-        try {
-            OrganizationTag tag = organizationTagRepository.findByTagId(tagId).orElse(null);
-            if (tag != null && tag.getParentTag() != null && !tag.getParentTag().isEmpty()) {
-                String parentTagId = tag.getParentTag();
-                result.add(parentTagId);
-                collectParentTags(parentTagId, result);
+    public void invalidateUserAfterCommit(String username) {
+        List<String> legacyKeys = List.of(
+                USER_ORG_TAGS_KEY_PREFIX + username,
+                USER_PRIMARY_ORG_KEY_PREFIX + username,
+                USER_EFFECTIVE_TAGS_KEY_PREFIX + username
+        );
+        executeAfterCommit(new Runnable() {
+            @Override
+            public void run() {
+                redisTemplate.delete(legacyKeys);
             }
-        } catch (Exception e) {
-            logger.error("Error collecting parent tags for tag: {}", tagId, e);
-        }
+        });
     }
-    
+
     /**
-     * 删除用户有效标签缓存
-     */
-    public void deleteUserEffectiveTagsCache(String username) {
-        try {
-            String key = USER_EFFECTIVE_TAGS_KEY_PREFIX + username;
-            redisTemplate.delete(key);
-            logger.debug("Deleted effective organization tags cache for user: {}", username);
-        } catch (Exception e) {
-            logger.error("Failed to delete effective organization tags cache for user: {}", username, e);
-        }
-    }
-    
-    /**
-     * 清除所有用户的有效标签缓存
-     * 在组织标签结构变更时调用
+     * 在事务提交后清理所有用户的有效组织标签旧缓存键。
      */
     public void invalidateAllEffectiveTagsCache() {
-        try {
-            Set<String> keys = redisTemplate.keys(USER_EFFECTIVE_TAGS_KEY_PREFIX + "*");
-            if (keys != null && !keys.isEmpty()) {
-                redisTemplate.delete(keys);
-                logger.info("Invalidated all effective organization tags cache");
+        executeAfterCommit(new Runnable() {
+            @Override
+            public void run() {
+                Set<String> keys = redisTemplate.keys(USER_EFFECTIVE_TAGS_KEY_PREFIX + "*");
+                if (keys != null && !keys.isEmpty()) {
+                    redisTemplate.delete(keys);
+                }
             }
-        } catch (Exception e) {
-            logger.error("Failed to invalidate effective organization tags cache", e);
+        });
+    }
+
+    /**
+     * 注册事务提交后回调：事务回滚时不得提前删缓存，Redis 清理失败也不影响已提交的数据库事务。
+     */
+    private void executeAfterCommit(Runnable cleanupTask) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new AfterCommitCacheCleaner(cleanupTask)
+            );
+        } else {
+            runCleanupSafely(cleanupTask);
         }
     }
-} 
+
+    private void runCleanupSafely(Runnable cleanupTask) {
+        try {
+            cleanupTask.run();
+        } catch (RuntimeException e) {
+            logger.warn("组织权限旧缓存清理失败", e);
+        }
+    }
+
+    private class AfterCommitCacheCleaner implements TransactionSynchronization {
+
+        private final Runnable cleanupTask;
+
+        private AfterCommitCacheCleaner(Runnable cleanupTask) {
+            this.cleanupTask = cleanupTask;
+        }
+
+        @Override
+        public void afterCommit() {
+            runCleanupSafely(cleanupTask);
+        }
+    }
+}

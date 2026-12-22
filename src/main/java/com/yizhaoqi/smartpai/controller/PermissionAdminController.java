@@ -13,6 +13,7 @@ import com.yizhaoqi.smartpai.repository.UserBusinessRoleRepository;
 import com.yizhaoqi.smartpai.repository.UserPermissionOverrideRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
 import com.yizhaoqi.smartpai.service.PermissionService;
+import com.yizhaoqi.smartpai.service.OrgTagCacheService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +40,7 @@ public class PermissionAdminController {
     private final UserPermissionOverrideRepository userPermissionOverrideRepository;
     private final UserRepository userRepository;
     private final PermissionService permissionService;
+    private final OrgTagCacheService orgTagCacheService;
 
     public PermissionAdminController(PermissionRepository permissionRepository,
                                      BusinessRoleRepository businessRoleRepository,
@@ -46,7 +48,8 @@ public class PermissionAdminController {
                                      UserBusinessRoleRepository userBusinessRoleRepository,
                                      UserPermissionOverrideRepository userPermissionOverrideRepository,
                                      UserRepository userRepository,
-                                     PermissionService permissionService) {
+                                     PermissionService permissionService,
+                                     OrgTagCacheService orgTagCacheService) {
         this.permissionRepository = permissionRepository;
         this.businessRoleRepository = businessRoleRepository;
         this.rolePermissionRepository = rolePermissionRepository;
@@ -54,6 +57,7 @@ public class PermissionAdminController {
         this.userPermissionOverrideRepository = userPermissionOverrideRepository;
         this.userRepository = userRepository;
         this.permissionService = permissionService;
+        this.orgTagCacheService = orgTagCacheService;
     }
 
     @GetMapping("/catalog")
@@ -141,6 +145,7 @@ public class PermissionAdminController {
         user.setOrgTags(String.join(",", request.orgTags()));
         user.setPrimaryOrg(request.primaryOrg());
         userRepository.save(user);
+        orgTagCacheService.invalidateUserAfterCommit(user.getUsername());
         return userAuthorization(userId);
     }
 
