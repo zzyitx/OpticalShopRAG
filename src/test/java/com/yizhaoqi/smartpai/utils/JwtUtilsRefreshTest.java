@@ -15,6 +15,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.when;
 
 /**
  * JWT Token刷新机制测试
@@ -50,6 +51,16 @@ public class JwtUtilsRefreshTest {
         // Mock用户仓库行为 (使用lenient模式避免不必要的stubbing警告)
         lenient().when(userRepository.findByUsername("testuser")).thenReturn(Optional.of(testUser));
         lenient().when(tokenCacheService.isTokenValid(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
+        lenient().when(tokenCacheService.isTokenValidAuthoritative(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
+    }
+
+    @Test
+    void testRefreshDeniedWhenSessionRevoked() {
+        // 续签必须以权威会话状态为准：本地缓存有效但远端已撤销时不得颁发新令牌
+        when(tokenCacheService.isTokenValidAuthoritative(org.mockito.ArgumentMatchers.anyString())).thenReturn(false);
+        String originalToken = jwtUtils.generateToken("testuser");
+
+        assertNull(jwtUtils.refreshToken(originalToken));
     }
 
     @Test

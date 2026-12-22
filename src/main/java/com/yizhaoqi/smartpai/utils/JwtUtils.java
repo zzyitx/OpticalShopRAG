@@ -234,13 +234,26 @@ public class JwtUtils {
     public String refreshToken(String oldToken) {
         try {
             Claims claims = extractClaimsIgnoreExpiration(oldToken);
-            if (claims == null) return null;
-            
+            if (claims == null) {
+                return null;
+            }
+
             String username = claims.getSubject();
-            if (username == null || username.isEmpty()) return null;
-            
-            // 重新生成token
+            if (username == null || username.isEmpty()) {
+                return null;
+            }
+
+            // 续签会颁发新的长效令牌，必须以远端权威会话状态为准，不能依据本地短缓存放行
+            String oldTokenId = claims.get("tokenId", String.class);
+            if (oldTokenId == null || !tokenCacheService.isTokenValidAuthoritative(oldTokenId)) {
+                logger.warn("Token refresh denied: session revoked or absent, tokenId={}", oldTokenId);
+                return null;
+            }
+
+            // 签发新令牌后立即轮换并拉黑旧令牌，避免新旧令牌同时有效；远端拉黑失败则本次续签失败
             String newToken = generateToken(username);
+            long oldExpireTime = claims.getExpiration().getTime();
+            tokenCacheService.blacklistToken(oldTokenId, oldExpireTime);
             logger.info("Token refreshed successfully for user: {}", username);
             return newToken;
         } catch (Exception e) {
@@ -398,36 +411,30 @@ public class JwtUtils {
      * 使token失效（加入Redis黑名单）
      */
     public void invalidateToken(String token) {
-        try {
-            String tokenId = extractTokenIdFromToken(token);
-            if (tokenId != null) {
-                Claims claims = extractClaimsIgnoreExpiration(token);
-                if (claims != null) {
-                    long expireTime = claims.getExpiration().getTime();
-                    String userId = claims.get("userId", String.class);
-                    
-                    // 加入黑名单
-                    tokenCacheService.blacklistToken(tokenId, expireTime);
-                    // 从缓存中移除
-                    tokenCacheService.removeToken(tokenId, userId);
-                    
-                    logger.info("Token invalidated: {}", tokenId);
-                }
-            }
-        } catch (Exception e) {
-            logger.error("Error invalidating token", e);
+        String tokenId = extractTokenIdFromToken(token);
+        if (tokenId == null) {
+            return;
         }
+        Claims claims = extractClaimsIgnoreExpiration(token);
+        if (claims == null) {
+            return;
+        }
+        long expireTime = claims.getExpiration().getTime();
+        String userId = claims.get("userId", String.class);
+
+        // 加入黑名单并从缓存移除；远端失败上抛，登出接口不得返回假成功
+        tokenCacheService.blacklistToken(tokenId, expireTime);
+        tokenCacheService.removeToken(tokenId, userId);
+
+        logger.info("Token invalidated: {}", tokenId);
     }
     
     /**
      * 使用户所有token失效（批量登出）
      */
     public void invalidateAllUserTokens(String userId) {
-        try {
-            tokenCacheService.removeAllUserTokens(userId);
-            logger.info("All tokens invalidated for user: {}", userId);
-        } catch (Exception e) {
-            logger.error("Error invalidating all user tokens: {}", userId, e);
-        }
+        // 远端失败上抛，调用方据此向客户端返回失败
+        tokenCacheService.removeAllUserTokens(userId);
+        logger.info("All tokens invalidated for user: {}", userId);
     }
 }
