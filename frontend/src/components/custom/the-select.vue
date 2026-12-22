@@ -16,18 +16,33 @@ const {
   immediate = true,
   params = {},
   keyField = '',
-  selectFirst = false
+  selectFirst = false,
+  searchKey = ''
 } = defineProps<{
   url: string;
   immediate?: boolean;
   params?: Record<string, any>;
   keyField?: string;
   selectFirst?: boolean;
+  searchKey?: string;
 }>();
 
 const attrs = useAttrs() as any;
+const searchKeyword = ref('');
+
+const queryParams = computed(() => {
+  if (!searchKey || !searchKeyword.value) {
+    return params;
+  }
+
+  // 远程搜索时保留分页等基础参数，避免把临时关键词写回父组件。
+  const searchParams = { ...params };
+  searchParams[searchKey] = searchKeyword.value;
+  return searchParams;
+});
+
 const fetchOpts = async () => {
-  const { error, data } = await request({ url, params });
+  const { error, data } = await request({ url, params: queryParams.value });
   if (!error) {
     if (keyField) opts.value = data[keyField];
     else opts.value = data;
@@ -36,8 +51,12 @@ const fetchOpts = async () => {
   }
 };
 
+const onSearch = (query: string) => {
+  searchKeyword.value = query || '';
+};
+
 watch(
-  () => params,
+  () => queryParams.value,
   (newVal, oldVal) => {
     if (JSON.stringify(newVal) !== JSON.stringify(oldVal)) {
       fetchOpts();
@@ -61,7 +80,16 @@ function onUpdate(
 </script>
 
 <template>
-  <NSelect v-model:value="model" remote filterable :options="opts" clearable v-bind="$attrs" @update:value="onUpdate" />
+  <NSelect
+    v-model:value="model"
+    remote
+    filterable
+    :options="opts"
+    clearable
+    v-bind="$attrs"
+    @update:value="onUpdate"
+    @search="onSearch"
+  />
 </template>
 
 <style scoped></style>

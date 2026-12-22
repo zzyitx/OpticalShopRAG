@@ -247,7 +247,6 @@ class UserServiceTest {
 
         when(userRepository.findAll(any(Sort.class))).thenReturn(users);
         when(usageQuotaService.getSnapshots(anyList())).thenReturn(Map.of());
-        when(usageQuotaService.getSnapshot(anyString())).thenReturn(null);
 
         Map<String, Object> result = userService.getUserList(null, null, null, 2, 10);
 

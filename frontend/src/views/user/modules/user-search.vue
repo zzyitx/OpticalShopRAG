@@ -13,19 +13,35 @@ const { formRef } = useNaiveForm();
 
 const model = defineModel<Api.User.SearchParams>('model', { required: true });
 
-// 表格负责首次加载和翻页。只监听筛选字段，连续输入关键词时合并请求。
-watch(
-  [() => model.value.keyword, () => model.value.orgTag, () => model.value.status],
-  ([keyword, orgTag, status], [, previousTag, previousStatus], onCleanup) => {
-    if (!keyword || orgTag !== previousTag || status !== previousStatus) {
-      emit('search');
-      return;
-    }
+const KEYWORD_SEARCH_DEBOUNCE_MS = 300;
+let keywordSearchTimer: number | undefined;
 
-    const timer = window.setTimeout(() => emit('search'), 300);
-    onCleanup(() => window.clearTimeout(timer));
+function clearKeywordSearchTimer() {
+  if (keywordSearchTimer !== undefined) {
+    window.clearTimeout(keywordSearchTimer);
+    keywordSearchTimer = undefined;
   }
-);
+}
+
+// 表格负责首次加载和翻页。只监听筛选字段，连续输入关键词时合并请求。
+watch([() => model.value.keyword, () => model.value.orgTag, () => model.value.status], (newValues, oldValues) => {
+  clearKeywordSearchTimer();
+  const keyword = newValues[0];
+  const orgTagChanged = newValues[1] !== oldValues[1];
+  const statusChanged = newValues[2] !== oldValues[2];
+
+  if (!keyword || orgTagChanged || statusChanged) {
+    emit('search');
+    return;
+  }
+
+  keywordSearchTimer = window.setTimeout(() => {
+    keywordSearchTimer = undefined;
+    emit('search');
+  }, KEYWORD_SEARCH_DEBOUNCE_MS);
+});
+
+onBeforeUnmount(clearKeywordSearchTimer);
 </script>
 
 <template>

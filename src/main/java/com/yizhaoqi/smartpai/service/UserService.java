@@ -705,60 +705,33 @@ public class UserService {
      */
     public Map<String, Object> getUserList(String keyword, String orgTag, Integer status, int page, int size) {
         int safePage = Math.max(page, 1);
-        int safeSize = size > 0 ? size : 10;
+        // 每页上限 100：批量快照/MGET 的规模与页面大小成正比，防止超大 size 穿透
+        int safeSize = size > 0 ? Math.min(size, 100) : 10;
         int pageIndex = safePage - 1;
         Pageable pageable = PageRequest.of(pageIndex, safeSize, Sort.by("createdAt").descending());
 
-        List<User> filteredUsers = userRepository.findAll(Sort.by("createdAt").descending()).stream()
-                .filter(user -> matchesUserListFilters(user, keyword, orgTag, status))
-                .toList();
+        List<User> filteredUsers = new ArrayList<>();
+        for (User user : userRepository.findAll(Sort.by("createdAt").descending())) {
+            if (matchesUserListFilters(user, keyword, orgTag, status)) {
+                filteredUsers.add(user);
+            }
+        }
 
         int start = Math.min((int) pageable.getOffset(), filteredUsers.size());
         int end = Math.min(start + pageable.getPageSize(), filteredUsers.size());
         List<User> pageContent = start < end ? filteredUsers.subList(start, end) : Collections.emptyList();
         Page<User> userPage = new PageImpl<>(pageContent, pageable, filteredUsers.size());
         
-        // 转换为前端需要的格式
-        Map<String, UsageQuotaService.UserUsageSnapshot> usageSnapshots = usageQuotaService.getSnapshots(
-                userPage.getContent().stream()
-                        .map(user -> String.valueOf(user.getId()))
-                        .toList()
-        );
-
-        List<Map<String, Object>> userList = userPage.getContent().stream()
-                .map(user -> {
-                    Map<String, Object> userMap = new HashMap<>();
-                    userMap.put("userId", user.getId());
-                    userMap.put("username", user.getUsername());
-                    
-                    // 获取用户组织标签的详细信息
-                    List<Map<String, String>> orgTagDetails = new ArrayList<>();
-                    if (user.getOrgTags() != null && !user.getOrgTags().isEmpty()) {
-                        Arrays.stream(user.getOrgTags().split(","))
-                                .forEach(tagId -> {
-                                    OrganizationTag tag = organizationTagRepository.findByTagId(tagId)
-                                            .orElse(null);
-                                    if (tag != null) {
-                                        Map<String, String> tagInfo = new HashMap<>();
-                                        tagInfo.put("tagId", tag.getTagId());
-                                        tagInfo.put("name", tag.getName());
-                                        orgTagDetails.add(tagInfo);
-                                    }
-                                });
-                    }
-                    
-                    userMap.put("orgTags", orgTagDetails);
-                    userMap.put("primaryOrg", user.getPrimaryOrg());
-                    userMap.put("status", user.getRole() == User.Role.USER ? 1 : 0);
-                    userMap.put("createdAt", user.getCreatedAt());
-                    userMap.put("usage", usageSnapshots.getOrDefault(
-                            String.valueOf(user.getId()),
-                            usageQuotaService.getSnapshot(String.valueOf(user.getId()))
-                    ));
-                    
-                    return userMap;
-                })
-                .collect(Collectors.toList());
+        // 只批量加载当前页的快照和标签，组装列表时不再逐用户查询。
+        List<User> users = userPage.getContent();
+        List<String> userIds = collectUserIds(users);
+        Map<String, UsageQuotaService.UserUsageSnapshot> usageSnapshots = usageQuotaService.getSnapshots(userIds);
+        Map<String, OrganizationTag> tagById = loadOrgTagMapForUsers(users);
+        List<Map<String, Object>> userList = new ArrayList<>(users.size());
+        for (User user : users) {
+            UsageQuotaService.UserUsageSnapshot snapshot = usageSnapshots.get(String.valueOf(user.getId()));
+            userList.add(buildUserListItem(user, tagById, snapshot));
+        }
         
         // 构建返回结果
         Map<String, Object> result = new HashMap<>();
@@ -769,6 +742,76 @@ public class UserService {
         result.put("number", userPage.getNumber() + 1); // 转换为从1开始的页码
         
         return result;
+    }
+
+    private List<String> collectUserIds(List<User> users) {
+        List<String> userIds = new ArrayList<>(users.size());
+        for (User user : users) {
+            userIds.add(String.valueOf(user.getId()));
+        }
+        return userIds;
+    }
+
+    private Map<String, OrganizationTag> loadOrgTagMapForUsers(List<User> users) {
+        Set<String> pageTagIds = new HashSet<>();
+        for (User user : users) {
+            String orgTags = user.getOrgTags();
+            if (orgTags == null || orgTags.isEmpty()) {
+                continue;
+            }
+            for (String rawTagId : orgTags.split(",")) {
+                String tagId = rawTagId.trim();
+                if (!tagId.isEmpty()) {
+                    pageTagIds.add(tagId);
+                }
+            }
+        }
+        if (pageTagIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        Map<String, OrganizationTag> tagById = new HashMap<>();
+        for (OrganizationTag tag : organizationTagRepository.findByTagIdIn(pageTagIds)) {
+            // tagId 是主键，查询结果若出现重复仍按数据异常处理。
+            OrganizationTag existing = tagById.putIfAbsent(tag.getTagId(), tag);
+            if (existing != null) {
+                throw new IllegalStateException("组织标签 ID 重复：" + tag.getTagId());
+            }
+        }
+        return tagById;
+    }
+
+    private List<Map<String, String>> buildUserOrgTagDetails(User user, Map<String, OrganizationTag> tagById) {
+        List<Map<String, String>> details = new ArrayList<>();
+        String orgTags = user.getOrgTags();
+        if (orgTags == null || orgTags.isEmpty()) {
+            return details;
+        }
+
+        // 按用户保存的标签顺序展示，忽略查不到的标签，不受批量查询返回顺序影响。
+        for (String rawTagId : orgTags.split(",")) {
+            OrganizationTag tag = tagById.get(rawTagId.trim());
+            if (tag != null) {
+                Map<String, String> tagInfo = new HashMap<>();
+                tagInfo.put("tagId", tag.getTagId());
+                tagInfo.put("name", tag.getName());
+                details.add(tagInfo);
+            }
+        }
+        return details;
+    }
+
+    private Map<String, Object> buildUserListItem(User user, Map<String, OrganizationTag> tagById,
+                                                   UsageQuotaService.UserUsageSnapshot snapshot) {
+        Map<String, Object> userMap = new HashMap<>();
+        userMap.put("userId", user.getId());
+        userMap.put("username", user.getUsername());
+        userMap.put("orgTags", buildUserOrgTagDetails(user, tagById));
+        userMap.put("primaryOrg", user.getPrimaryOrg());
+        userMap.put("status", user.getRole() == User.Role.USER ? 1 : 0);
+        userMap.put("createdAt", user.getCreatedAt());
+        userMap.put("usage", snapshot);
+        return userMap;
     }
 
     private boolean matchesUserListFilters(User user, String keyword, String orgTag, Integer status) {

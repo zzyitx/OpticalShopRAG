@@ -73,6 +73,7 @@ async function getList() {
               v-model:value="userId"
               url="admin/users/list"
               :params="{ page: 1, size: 999 }"
+              search-key="keyword"
               key-field="content"
               value-field="userId"
               label-field="username"
