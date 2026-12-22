@@ -1,5 +1,7 @@
 package com.yizhaoqi.smartpai.controller;
 
+import com.yizhaoqi.smartpai.config.OrgTagAuthorizationFilter;
+import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.StoreInboundOrder;
 import com.yizhaoqi.smartpai.model.StoreInventoryLedger;
 import com.yizhaoqi.smartpai.model.StoreInventoryStock;
@@ -9,7 +11,9 @@ import com.yizhaoqi.smartpai.service.StoreOperatorResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -19,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class StoreInventoryControllerTest {
 
@@ -32,6 +39,18 @@ class StoreInventoryControllerTest {
                 inventoryService,
                 Mockito.mock(StoreOperatorResolver.class)
         );
+    }
+
+    @Test
+    void duplicateInboundConfirmationReturnsConflictWithBusinessCode() throws Exception {
+        when(inventoryService.confirmInbound(1L, null)).thenThrow(
+                new CustomException("STORE_INBOUND_ORDER_NOT_CONFIRMABLE", HttpStatus.CONFLICT));
+
+        MockMvcBuilders.standaloneSetup(controller).addFilters(new OrgTagAuthorizationFilter()).build()
+                .perform(post("/api/v1/store/inventory/inbounds/{id}/confirm", 1))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409))
+                .andExpect(jsonPath("$.message").value("STORE_INBOUND_ORDER_NOT_CONFIRMABLE"));
     }
 
     @Test

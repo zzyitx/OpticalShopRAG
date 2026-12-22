@@ -104,7 +104,7 @@ class StoreInventoryServiceTest {
     }
 
     @Test
-    void shouldIncreaseStockAndWriteLedgerWhenConfirmingInboundOrder() {
+    void confirmingInboundTwiceIncreasesStockAndWritesLedgerOnlyOnce() {
         StoreInboundOrder order = new StoreInboundOrder();
         order.setId(1L);
         order.setOrderNo("IN-001");
@@ -126,7 +126,10 @@ class StoreInventoryServiceTest {
         when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         StoreInventoryService.InboundOrderView view = service.confirmInbound(1L, "admin");
+        CustomException duplicate = assertThrows(CustomException.class, () -> service.confirmInbound(1L, "admin"));
 
+        assertEquals(HttpStatus.CONFLICT, duplicate.getStatus());
+        assertEquals("STORE_INBOUND_ORDER_NOT_CONFIRMABLE", duplicate.getMessage());
         assertEquals(StoreInboundOrder.InboundStatus.CONFIRMED, order.getStatus());
         assertEquals(StoreInboundOrder.InboundStatus.CONFIRMED, view.status());
         assertEquals(5, zeroStock.getCurrentQuantity());
@@ -134,7 +137,8 @@ class StoreInventoryServiceTest {
         ArgumentCaptor<StoreInventoryLedger> ledgerCaptor = ArgumentCaptor.forClass(StoreInventoryLedger.class);
         verify(ledgerRepository).save(ledgerCaptor.capture());
         assertEquals(101L, ledgerCaptor.getValue().getSourceItemId());
-        verify(inboundOrderRepository).findByIdForUpdate(1L);
+        verify(inboundOrderRepository).save(order);
+        verify(inboundOrderRepository, times(2)).findByIdForUpdate(1L);
         verify(inboundOrderRepository, never()).findById(any());
     }
 

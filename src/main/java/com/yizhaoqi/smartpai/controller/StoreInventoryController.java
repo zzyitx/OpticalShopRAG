@@ -1,5 +1,6 @@
 package com.yizhaoqi.smartpai.controller;
 
+import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.StoreInboundOrder;
 import com.yizhaoqi.smartpai.model.StoreInventoryLedger;
 import com.yizhaoqi.smartpai.model.StoreInventoryStock;
@@ -9,6 +10,7 @@ import com.yizhaoqi.smartpai.service.StoreOperatorResolver;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -141,6 +144,17 @@ public class StoreInventoryController {
     @PreAuthorize("@permissionAuthorization.has(authentication, 'store.inventory.outbound.create')")
     public ResponseEntity<?> cancelOutbound(@PathVariable Long id, Authentication authentication) {
         return ResponseEntity.ok(success(storeInventoryService.cancelOutbound(id, operatorResolver.resolve(authentication))));
+    }
+
+    /**
+     * 库存事务结束后，在 HTTP 层保留业务异常的状态码和业务错误信息。
+     */
+    @ExceptionHandler(CustomException.class)
+    public ResponseEntity<Map<String, Object>> handleInventoryException(CustomException exception) {
+        Map<String, Object> responseBody = new LinkedHashMap<>();
+        responseBody.put("code", exception.getStatus().value());
+        responseBody.put("message", exception.getMessage());
+        return ResponseEntity.status(exception.getStatus()).body(responseBody);
     }
 
     private Map<String, Object> success(Object data) {
