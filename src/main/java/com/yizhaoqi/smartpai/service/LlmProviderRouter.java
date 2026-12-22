@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.Disposable;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -27,6 +28,9 @@ public class LlmProviderRouter {
     private static final int REACT_HISTORY_MAX_MESSAGES = 6;
     private static final int REACT_HISTORY_MAX_CONTENT_CHARS = 800;
     private static final int DEFAULT_REACT_MAX_COMPLETION_TOKENS = 2000;
+    private static final int REACT_STREAM_BATCH_SIZE = 64;
+    private static final int REACT_STREAM_BATCH_TIMEOUT_MS = 200;
+    private static final int REACT_STREAM_PREFETCH = 1;
 
     private final AiProperties aiProperties;
     private final RateLimitService rateLimitService;
@@ -135,8 +139,9 @@ public class LlmProviderRouter {
                 .append("- 通用编程语法、数学计算等完全不依赖任何专有信息的常识题；\n")
                 .append("- 用户在本轮明确表示「不要查知识库 / 直接回答」。\n\n")
                 .append("回答与异常处理：\n")
-                .append("- 只要 search_knowledge 返回了片段，必须基于片段作答并按来源编号标注，禁止回答「知识库暂无相关信息」。\n")
-                .append("- 只有工具明确返回零片段时，才说明暂无相关材料并提示用户补充线索。\n")
+                .append("- 每个文档结论都要复制支持它的片段所附的完整来源标记，保留本轮给出的编号、文件名和页码。同一文件的不同页可以有不同编号。\n")
+                .append("- 先核对问题所指的 SKU 或型号与片段的适用对象。产品专属的保修期限、护理和退换条款只能用于对应型号；通用政策只能按其明示范围引用。单型号问题不要附加其他型号的条款。\n")
+                .append("- 同时询问多个型号时逐一列出适用依据。若无适用片段，说明该型号缺少资料；能证实的通用政策可以单独说明。\n")
                 .append("- 工具失败时根据错误信息决定下一步（重试 / 换 query / 继续推理），不要直接中断。\n")
                 .append("- 如需记录反馈或查看知识库统计，通过 tool_calls 调用对应工具。\n")
                 .append("拿到 tool 结果后继续推理并给出最终回答。\n\n");
@@ -147,6 +152,7 @@ public class LlmProviderRouter {
                 .append("- 销售账单、客户历史配镜、左右眼度数和经营金额优先调用 query_sales_bill；客户历史以手机号精确查询为主。\n")
                 .append("- 今日或指定日期范围内的账单数、实收金额、低库存和缺货统计优先调用 query_store_stats。\n")
                 .append("- 产品说明、适用人群、售后政策等知识性内容优先调用 search_knowledge；混合问题可以同时使用门店查询工具和知识库检索。\n")
+                .append("- 若经营工具拒绝访问，告知用户缺少相应权限，不得从知识库示例、历史消息或其他工具推断被拒绝的数据。\n")
                 .append("- 结构化门店工具返回的是 MySQL 业务数据来源，不要把它伪装成文档引用；无数据时明确说明未查询到，不要编造库存、金额或客户历史。\n\n");
         if (feedbackGuidance != null && !feedbackGuidance.isBlank()) {
             sysBuilder.append(feedbackGuidance.trim()).append("\n\n");
@@ -237,8 +243,12 @@ public class LlmProviderRouter {
                     .bodyValue(request)
                     .retrieve()
                     .bodyToFlux(String.class)
+                    // 公平背压在状态写入较慢时继续合并相邻碎片，避免逐 token 往返或缓冲需求耗尽。
+                    .bufferTimeout(REACT_STREAM_BATCH_SIZE, Duration.ofMillis(REACT_STREAM_BATCH_TIMEOUT_MS), true)
+                    // 正文回调会等待 Redis；单批预取避免预先积压小批次，并释放 Netty 网络线程。
+                    .publishOn(Schedulers.boundedElastic(), REACT_STREAM_PREFETCH)
                     .subscribe(
-                            chunk -> processReActStreamChunk(chunk, accumulator, onChunk),
+                            chunks -> handleBufferedReActChunks(chunks, accumulator, onChunk),
                             error -> {
                                 logProviderError("ReAct 流式回合调用失败", error);
                                 settleReActStreamUsage(accumulator);
@@ -294,6 +304,7 @@ public class LlmProviderRouter {
         request.put("messages", messages);
         request.put("stream", stream);
         request.put("max_tokens", Math.max(maxCompletionTokens, 1));
+        applyDeepSeekV4RequestOptions(request, model);
         if (stream) {
             request.put("stream_options", Map.of("include_usage", true));
         }
@@ -321,6 +332,7 @@ public class LlmProviderRouter {
         request.put("messages", buildMessages(userMessage, context, history));
         request.put("stream", true);
         request.put("stream_options", Map.of("include_usage", true));
+        applyDeepSeekV4RequestOptions(request, model);
 
         AiProperties.Generation gen = aiProperties.getGeneration();
         if (gen.getTemperature() != null) {
@@ -333,6 +345,14 @@ public class LlmProviderRouter {
             request.put("max_tokens", gen.getMaxTokens());
         }
         return request;
+    }
+
+    private void applyDeepSeekV4RequestOptions(Map<String, Object> request, String model) {
+        // 当前问数链路使用有时限的工具循环，显式关闭 V4 默认思考，避免思考开销耗尽回复时限。
+        // 仅向已支持该协议的云端模型发送专有参数，兼容本地 Ollama 和其他 OpenAI 兼容服务。
+        if ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model)) {
+            request.put("thinking", Map.of("type", "disabled"));
+        }
     }
 
     private List<Map<String, String>> buildMessages(String userMessage,
@@ -533,9 +553,22 @@ public class LlmProviderRouter {
         }
     }
 
+    private void handleBufferedReActChunks(List<String> chunks,
+                                           ReActStreamAccumulator accumulator,
+                                           Consumer<String> onChunk) {
+        // 每个碎片都要解析工具调用和用量，只有正文按批次合并后推送。
+        StringBuilder batchContent = new StringBuilder();
+        for (String chunk : chunks) {
+            processReActStreamChunk(chunk, accumulator, batchContent);
+        }
+        if (!batchContent.isEmpty()) {
+            onChunk.accept(batchContent.toString());
+        }
+    }
+
     private void processReActStreamChunk(String rawChunk,
                                          ReActStreamAccumulator accumulator,
-                                         Consumer<String> onChunk) {
+                                         StringBuilder batchContent) {
         try {
             for (String chunk : extractPayloads(rawChunk)) {
                 if ("[DONE]".equals(chunk)) {
@@ -571,7 +604,7 @@ public class LlmProviderRouter {
                 String content = delta.path("content").asText("");
                 if (!content.isEmpty()) {
                     accumulator.content.append(content);
-                    onChunk.accept(content);
+                    batchContent.append(content);
                 }
 
                 JsonNode toolCallsNode = delta.path("tool_calls");
