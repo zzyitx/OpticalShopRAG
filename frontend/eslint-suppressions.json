@@ -81,9 +81,6 @@
     },
     "max-params": {
       "count": 2
-    },
-    "complexity": {
-      "count": 1
     }
   },
   "src/views/chat/modules/reference-preview-page.vue": {

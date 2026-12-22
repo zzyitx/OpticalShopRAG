@@ -8,9 +8,9 @@ import { VueMarkdownIt } from '@/vendor/vue-markdown-shiki';
 defineOptions({ name: 'ChatMessage' });
 
 const props = defineProps<{
-  msg: Api.Chat.Message,
-  sessionId?: string,
-  retrievalQueryFallback?: string
+  msg: Api.Chat.Message;
+  sessionId?: string;
+  retrievalQueryFallback?: string;
 }>();
 
 const authStore = useAuthStore();
@@ -68,7 +68,9 @@ async function handleFeedback(message: Api.Chat.Message, rating: 'good' | 'bad')
 }
 
 // 存储文件名和对应的事件处理信息
-const sourceFiles = ref<Array<{fileName: string, id: string, referenceNumber: number, fileMd5?: string, pageNumber?: number}>>([]);
+const sourceFiles = ref<
+  Array<{ fileName: string; id: string; referenceNumber: number; fileMd5?: string; pageNumber?: number }>
+>([]);
 const bareUrlPattern = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
 const toolNameLabels: Record<string, string> = {
   search_knowledge: '检索知识库',
@@ -180,19 +182,16 @@ function createSourceLink(
 function processSourceLinks(text: string): string {
   sourceFiles.value = [];
 
-  const entryBoundary = '(?=\\s*(?:[;，、。！？?\\)）]|$))';
+  const entryBoundary = '(?=\\s*(?:[;；，、。！？?\\)）]|$))';
   const pagePattern = new RegExp(
-    `来源#(\\d+):\\s*([^|;，、。！？?\\n\\r]+?)\\s*\\|\\s*第(\\d+)页${entryBoundary}`,
+    `来源[#＃](\\d+)[:：]\\s*([^|｜;；，、。！？?\\n\\r]+?)\\s*[|｜]\\s*第\\s*(\\d+)\\s*页${entryBoundary}`,
     'g'
   );
   const md5Pattern = new RegExp(
     `来源#(\\d+):\\s*([^|;，、。！？?\\n\\r]+?)\\s*\\|\\s*MD5:\\s*([a-fA-F0-9]+)${entryBoundary}`,
     'g'
   );
-  const simplePattern = new RegExp(
-    `来源#(\\d+):\\s*([^<>\\n\\r|;，、。！？?]+?)${entryBoundary}`,
-    'g'
-  );
+  const simplePattern = new RegExp(`来源#(\\d+):\\s*([^<>\\n\\r|;，、。！？?]+?)${entryBoundary}`, 'g');
 
   let processedText = text.replace(pagePattern, (_match, sourceNum, fileName, pageNum) => {
     return createSourceLink(sourceNum, fileName, {
@@ -239,7 +238,15 @@ function extractContextAnchorText(target: HTMLElement) {
     .trim();
 }
 
-function openReferencePreviewPage(payload: {
+interface ClickedSourceCitation {
+  fileName: string;
+  referenceNumber: number;
+  fileMd5?: string;
+  pageNumber?: number;
+  anchorText?: string;
+}
+
+interface ReferencePreviewPayload {
   retrievalMode?: Api.Chat.ReferenceEvidence['retrievalMode'];
   retrievalLabel?: string | null;
   retrievalQuery?: string | null;
@@ -253,7 +260,9 @@ function openReferencePreviewPage(payload: {
   anchorText?: string | null;
   sessionId?: string;
   referenceNumber: number;
-}) {
+}
+
+function openReferencePreviewPage(payload: ReferencePreviewPayload) {
   const previewKey = `reference-preview:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
   localStorage.setItem(previewKey, JSON.stringify(payload));
 
@@ -282,6 +291,7 @@ function handleContentClick(event: MouseEvent) {
           fileName: file.fileName,
           referenceNumber: file.referenceNumber,
           fileMd5: file.fileMd5,
+          pageNumber: file.pageNumber,
           anchorText: contextAnchorText
         });
       }
@@ -289,78 +299,95 @@ function handleContentClick(event: MouseEvent) {
   }
 }
 
-// 处理来源文件点击事件
-async function handleSourceFileClick(fileInfo: {
-  fileName: string;
-  referenceNumber: number;
-  fileMd5?: string;
-  anchorText?: string;
-}) {
-  const { fileName, referenceNumber, fileMd5: extractedMd5, anchorText: clickedAnchorText } = fileInfo;
-  const persistedDetail = props.msg.referenceMappings?.[String(referenceNumber)] || props.msg.referenceMappings?.[referenceNumber];
-  const referenceSessionId = props.msg.generationId || props.msg.conversationId || props.sessionId;
-  console.log('点击了来源文件:', fileName, '引用编号:', referenceNumber, '提取的MD5:', extractedMd5, '会话ID:', referenceSessionId);
+function isEvidenceMatchingCitation(evidence: Api.Chat.ReferenceEvidence, citation: ClickedSourceCitation) {
+  if (evidence.fileName !== citation.fileName) {
+    return false;
+  }
+  if (citation.fileMd5 && evidence.fileMd5 !== citation.fileMd5) {
+    return false;
+  }
+  // 沿用历史引用的约定，第 0 页按未指定页码处理。
+  if (citation.pageNumber && evidence.pageNumber !== citation.pageNumber) {
+    return false;
+  }
+  return true;
+}
 
-  try {
-    let detail: Api.Document.ReferenceDetailResponse | null = null;
-    const fallbackRetrievalQuery = props.retrievalQueryFallback || '';
-
-    if (referenceSessionId && (!persistedDetail?.retrievalQuery || !persistedDetail?.matchedChunkText || !persistedDetail?.evidenceSnippet)) {
-      try {
-        const { error: detailError, data: detailData } = await request<Api.Document.ReferenceDetailResponse>({
-          url: 'documents/reference-detail',
-          params: {
-            sessionId: referenceSessionId,
-            referenceNumber: referenceNumber.toString()
-          }
-        });
-
-        if (!detailError && detailData?.fileMd5) {
-          detail = detailData;
-        }
-      } catch (detailErr) {
-        console.warn('通过API查询引用详情失败:', detailErr);
+function findUniqueMatchingEvidence(
+  mappings: Record<string, Api.Chat.ReferenceEvidence>,
+  citation: ClickedSourceCitation
+) {
+  let firstMatch: Api.Chat.ReferenceEvidence | undefined;
+  for (const evidence of Object.values(mappings)) {
+    if (isEvidenceMatchingCitation(evidence, citation)) {
+      // 同一文件同一页允许有多个分块，保留第一条。文件或页码不唯一时无法定位原文。
+      if (!firstMatch) {
+        firstMatch = evidence;
+      } else if (firstMatch.fileMd5 !== evidence.fileMd5) {
+        return undefined;
+      } else if (!citation.pageNumber && firstMatch.pageNumber !== evidence.pageNumber) {
+        return undefined;
       }
     }
+  }
+  return firstMatch;
+}
 
-    if (persistedDetail?.fileMd5 && !detail) {
-      openReferencePreviewPage({
-        fileName: persistedDetail.fileName || fileName,
-        fileMd5: persistedDetail.fileMd5,
-        pageNumber: persistedDetail.pageNumber,
-        anchorText: clickedAnchorText || persistedDetail.anchorText || '',
-        retrievalMode: persistedDetail.retrievalMode,
-        retrievalLabel: persistedDetail.retrievalLabel,
-        retrievalQuery: persistedDetail.retrievalQuery || fallbackRetrievalQuery,
-        evidenceSnippet: persistedDetail.evidenceSnippet,
-        matchedChunkText: persistedDetail.matchedChunkText,
-        score: persistedDetail.score,
-        chunkId: persistedDetail.chunkId,
-        sessionId: referenceSessionId,
-        referenceNumber
+function buildReferencePreviewPayload(
+  citation: ClickedSourceCitation,
+  detail: Api.Chat.ReferenceEvidence | undefined,
+  referenceSessionId: string | undefined
+): ReferencePreviewPayload {
+  return {
+    fileName: citation.fileName,
+    fileMd5: detail?.fileMd5 || citation.fileMd5,
+    pageNumber: citation.pageNumber || detail?.pageNumber,
+    anchorText: citation.anchorText || detail?.anchorText,
+    referenceNumber: citation.referenceNumber,
+    sessionId: referenceSessionId,
+    retrievalMode: detail?.retrievalMode,
+    retrievalLabel: detail?.retrievalLabel,
+    retrievalQuery: detail?.retrievalQuery || props.retrievalQueryFallback,
+    evidenceSnippet: detail?.evidenceSnippet,
+    matchedChunkText: detail?.matchedChunkText,
+    score: detail?.score,
+    chunkId: detail?.chunkId
+  };
+}
+
+async function handleSourceFileClick(citation: ClickedSourceCitation) {
+  const mappings = props.msg.referenceMappings || {};
+  const referenceSessionId = props.msg.generationId || props.msg.conversationId || props.sessionId;
+
+  try {
+    let detail: Api.Chat.ReferenceEvidence | undefined;
+    const numberedEvidence = mappings[citation.referenceNumber];
+    if (numberedEvidence && isEvidenceMatchingCitation(numberedEvidence, citation)) {
+      detail = numberedEvidence;
+    } else if (Object.keys(mappings).length > 0) {
+      // 旧回答可能重复使用编号，只能用本条消息中能唯一定位的证据纠正。
+      detail = findUniqueMatchingEvidence(mappings, citation);
+      if (!detail) {
+        window.$message?.warning('这条引用与保存的来源不一致，无法确定原文位置');
+        return;
+      }
+    } else if (referenceSessionId) {
+      const { data } = await request<Api.Document.ReferenceDetailResponse>({
+        url: 'documents/reference-detail',
+        params: { sessionId: referenceSessionId, referenceNumber: String(citation.referenceNumber) }
       });
-      return;
+      if (data && !isEvidenceMatchingCitation(data, citation)) {
+        window.$message?.warning('这条引用与保存的来源不一致，无法确定原文位置');
+        return;
+      }
+      detail = data || undefined;
     }
 
-    const targetMd5 = detail?.fileMd5 || extractedMd5 || null;
-    openReferencePreviewPage({
-      fileName: detail?.fileName || fileName,
-      fileMd5: targetMd5,
-      pageNumber: detail?.pageNumber,
-      anchorText: clickedAnchorText || detail?.anchorText || '',
-      retrievalMode: detail?.retrievalMode,
-      retrievalLabel: detail?.retrievalLabel,
-      retrievalQuery: detail?.retrievalQuery || fallbackRetrievalQuery,
-      evidenceSnippet: detail?.evidenceSnippet,
-      matchedChunkText: detail?.matchedChunkText,
-      score: detail?.score,
-      chunkId: detail?.chunkId,
-      sessionId: referenceSessionId,
-      referenceNumber
-    });
-  } catch (err) {
-    console.error('文件下载失败:', err);
-    window.$message?.error(`文件下载失败: ${fileName}`);
+    const payload = buildReferencePreviewPayload(citation, detail, referenceSessionId);
+    openReferencePreviewPage(payload);
+  } catch (error) {
+    console.error('引用预览失败', error);
+    window.$message?.error(`引用预览失败: ${citation.fileName}`);
   }
 }
 </script>
@@ -396,14 +423,16 @@ async function handleSourceFileClick(fileInfo: {
         <icon-material-symbols:check-circle-rounded v-else-if="event.status === 'success'" class="text-4" />
         <icon-material-symbols:error-rounded v-else class="text-4" />
         <span class="tool-event__name">{{ getToolLabel(event.tool) }}</span>
-        <span v-if="getToolSourceLabel(event.tool)" class="tool-event__source">{{ getToolSourceLabel(event.tool) }}</span>
+        <span v-if="getToolSourceLabel(event.tool)" class="tool-event__source">
+          {{ getToolSourceLabel(event.tool) }}
+        </span>
         <span class="tool-event__status">{{ getToolStatusLabel(event.status) }}</span>
       </div>
     </div>
     <NText v-if="msg.status === 'pending' || (msg.status === 'loading' && msg.role === 'assistant' && !msg.content)">
       <icon-eos-icons:three-dots-loading class="ml-12 mt-2 text-8" />
     </NText>
-    <NText v-else-if="msg.status === 'error'" class="ml-12 mt-2 italic color-#d03050">
+    <NText v-else-if="msg.status === 'error'" class="ml-12 mt-2 color-#d03050 italic">
       {{ msg.content || '服务器繁忙，请稍后再试' }}
     </NText>
     <div v-else-if="msg.role === 'assistant'" class="mt-2 pl-12" @click="handleContentClick">

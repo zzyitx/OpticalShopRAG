@@ -10,7 +10,7 @@ defineOptions({ name: 'ReferencePreviewPage' });
 const route = useRoute();
 const router = useRouter();
 
-const loading = ref(false);
+const showLoading = ref(false);
 const loadError = ref('');
 const fileName = ref('');
 const fileMd5 = ref('');
@@ -78,10 +78,21 @@ function syncFromStorage() {
   }
 }
 
+function matchesSavedCitation(detail: Api.Document.ReferenceDetailResponse) {
+  if (fileName.value && detail.fileName !== fileName.value) {
+    return false;
+  }
+  if (pageNumber.value && detail.pageNumber !== pageNumber.value) {
+    return false;
+  }
+  return true;
+}
+
 async function loadReferenceDetail() {
   syncFallbackFromQuery();
   const restoredFromStorage = syncFromStorage();
   loadError.value = '';
+  showLoading.value = false;
 
   if (restoredFromStorage && (fileMd5.value || matchedChunkText.value || evidenceSnippet.value)) {
     return;
@@ -91,7 +102,8 @@ async function loadReferenceDetail() {
     return;
   }
 
-  loading.value = true;
+  // FilePreview 挂载时就会请求文件。先补齐保存的引用，避免按文件名打开整份文档。
+  showLoading.value = restoredFromStorage || !hasPreviewTarget.value;
 
   try {
     const { error, data } = await request<Api.Document.ReferenceDetailResponse>({
@@ -107,13 +119,31 @@ async function loadReferenceDetail() {
       return;
     }
 
+    // 同一编号可能被旧回答重复使用。来源冲突时禁止按文件名回退。
+    if (restoredFromStorage && !matchesSavedCitation(data)) {
+      fileName.value = '';
+      fileMd5.value = '';
+      loadError.value = '这条引用与保存的来源不一致，无法确定原文位置';
+      return;
+    }
+
     fileName.value = data.fileName || fileName.value;
     fileMd5.value = data.fileMd5 || fileMd5.value;
     pageNumber.value = data.pageNumber || pageNumber.value;
-    anchorText.value = data.anchorText || anchorText.value;
+
+    if (restoredFromStorage) {
+      // 保留点击处的上下文，详情缺少检索问题时沿用消息中保存的问题。
+      if (!anchorText.value && data.anchorText) {
+        anchorText.value = data.anchorText;
+      }
+      retrievalQuery.value = data.retrievalQuery || retrievalQuery.value;
+    } else {
+      anchorText.value = data.anchorText || anchorText.value;
+      retrievalQuery.value = data.retrievalQuery || '';
+    }
+
     retrievalMode.value = data.retrievalMode ?? null;
     retrievalLabel.value = data.retrievalLabel || '';
-    retrievalQuery.value = data.retrievalQuery || '';
     evidenceSnippet.value = data.evidenceSnippet || '';
     matchedChunkText.value = data.matchedChunkText || '';
     score.value = data.score ?? null;
@@ -121,7 +151,7 @@ async function loadReferenceDetail() {
   } catch (error: any) {
     loadError.value = error?.message || '引用详情加载失败';
   } finally {
-    loading.value = false;
+    showLoading.value = false;
   }
 }
 
@@ -145,7 +175,7 @@ watch(
 
 <template>
   <div class="flex-col gap-4">
-    <div v-if="loading && !hasPreviewTarget" class="preview-page-state">
+    <div v-if="showLoading" class="preview-page-state">
       <NSpin size="large" />
       <span>正在加载引用详情...</span>
     </div>

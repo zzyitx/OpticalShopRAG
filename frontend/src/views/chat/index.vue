@@ -13,7 +13,8 @@ const sidebarCollapsed = ref(false);
 
 <template>
   <div v-if="showReferencePreview" class="h-full">
-    <ReferencePreviewPage />
+    <!-- 切换引用时创建独立实例，避免旧的详情请求晚到后覆盖当前预览。 -->
+    <ReferencePreviewPage :key="String(route.query.previewKey || '')" />
   </div>
   <div v-else class="h-full bg-layout p-3 pt-6">
     <div
