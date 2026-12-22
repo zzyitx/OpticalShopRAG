@@ -54,6 +54,9 @@ public class UserTokenService {
      */
     private static final String EMBEDDING_TOKEN_KEY_PREFIX = "user:token:embedding:";
 
+    // 每个用户按 LLM 余额、Embedding 余额、LLM 请求数、Embedding 请求数排列。
+    private static final int KEYS_PER_USER = 4;
+
     private final StringRedisTemplate stringRedisTemplate;
 
     private final UsageQuotaProperties usageQuotaProperties;
@@ -119,22 +122,35 @@ public class UserTokenService {
                 userId, tokenType, UserTokenRecord.ChangeType.CONSUME);
 
         if (increase == 0 && consume == 0) {
-            long initToken = resolveInitToken(userId, quota);
-            if (Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(initToken)))) {
-                try {
-                    recordTokenIncreaseOrThrow(userId, tokenType, initToken, 0L, initToken, "注册赠送", null);
-                } catch (RuntimeException e) {
-                    // 写账失败补偿：删掉余额键，让下次请求重走完整赠送流程，避免有余额无流水
-                    stringRedisTemplate.delete(key);
-                    throw e;
-                }
-                return initToken;
-            }
+            return grantInitialBalanceIfAbsent(userId, tokenType, key, quota);
+        }
+        return restoreBalanceFromLedger(userId, tokenType, key, increase, consume);
+    }
+
+    private long grantInitialBalanceIfAbsent(String userId, UserTokenRecord.TokenType tokenType,
+                                             String key, UsageQuotaProperties.DailyTokenQuota quota) {
+        long initToken = resolveInitToken(userId, quota);
+        // 只有成功创建余额键的请求可以写赠送流水，其他并发请求直接读取已有余额。
+        Boolean created = stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(initToken));
+        if (!Boolean.TRUE.equals(created)) {
             return parseCounter(stringRedisTemplate.opsForValue().get(key));
         }
+        try {
+            recordTokenIncreaseOrThrow(userId, tokenType, initToken, 0L, initToken, "注册赠送", null);
+        } catch (RuntimeException e) {
+            // 写账失败时删除余额键，让下次请求重新赠送，避免有余额无流水。
+            stringRedisTemplate.delete(key);
+            throw e;
+        }
+        return initToken;
+    }
 
+    private long restoreBalanceFromLedger(String userId, UserTokenRecord.TokenType tokenType,
+                                           String key, long increase, long consume) {
+        // 恢复缓存不再写赠送流水，也不能覆盖其他请求已恢复并扣减的余额。
         long restored = Math.max(increase - consume, 0);
-        if (Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(restored)))) {
+        Boolean created = stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(restored));
+        if (Boolean.TRUE.equals(created)) {
             logger.info("按账本恢复 Token 余额：userId={}, type={}, balance={}", userId, tokenType, restored);
             return restored;
         }
@@ -548,7 +564,7 @@ public class UserTokenService {
         boolean embeddingEnabled = usageQuotaProperties.getEmbedding().isEnabled();
 
         for (List<String> batch : partition(userIds)) {
-            List<String> keys = new ArrayList<>(batch.size() * 4);
+            List<String> keys = new ArrayList<>(batch.size() * KEYS_PER_USER);
             for (String userId : batch) {
                 keys.add(buildLlmTokenKey(userId));
                 keys.add(buildEmbeddingTokenKey(userId));
@@ -559,19 +575,44 @@ public class UserTokenService {
 
             for (int i = 0; i < batch.size(); i++) {
                 String userId = batch.get(i);
-                String llmBalance = values == null ? null : values.get(i * 4);
-                String embeddingBalance = values == null ? null : values.get(i * 4 + 1);
-                llmBalances.put(userId, StringUtils.isBlank(llmBalance)
-                        ? (llmEnabled ? getLlmTokenBalance(userId) : 0L)
-                        : parseCounter(llmBalance));
-                embeddingBalances.put(userId, StringUtils.isBlank(embeddingBalance)
-                        ? (embeddingEnabled ? getEmbeddingTokenBalance(userId) : 0L)
-                        : parseCounter(embeddingBalance));
-                llmRequestCounts.put(userId, parseCounter(values == null ? null : values.get(i * 4 + 2)));
-                embeddingRequestCounts.put(userId, parseCounter(values == null ? null : values.get(i * 4 + 3)));
+                int offset = i * KEYS_PER_USER;
+                String rawLlmBalance = getValueAt(values, offset);
+                String rawEmbeddingBalance = getValueAt(values, offset + 1);
+                long llmBalance = resolveLlmBalanceFromBatch(userId, rawLlmBalance, llmEnabled);
+                long embeddingBalance = resolveEmbeddingBalanceFromBatch(userId, rawEmbeddingBalance, embeddingEnabled);
+                llmBalances.put(userId, llmBalance);
+                embeddingBalances.put(userId, embeddingBalance);
+                String rawLlmRequestCount = getValueAt(values, offset + 2);
+                String rawEmbeddingRequestCount = getValueAt(values, offset + 3);
+                llmRequestCounts.put(userId, parseCounter(rawLlmRequestCount));
+                embeddingRequestCounts.put(userId, parseCounter(rawEmbeddingRequestCount));
             }
         }
         return new UserUsageCounters(llmBalances, embeddingBalances, llmRequestCounts, embeddingRequestCounts);
+    }
+
+    private String getValueAt(List<String> values, int index) {
+        return values == null ? null : values.get(index);
+    }
+
+    private long resolveLlmBalanceFromBatch(String userId, String rawValue, boolean enabled) {
+        if (!StringUtils.isBlank(rawValue)) {
+            return parseCounter(rawValue);
+        }
+        if (!enabled) {
+            return 0L;
+        }
+        return getLlmTokenBalance(userId);
+    }
+
+    private long resolveEmbeddingBalanceFromBatch(String userId, String rawValue, boolean enabled) {
+        if (!StringUtils.isBlank(rawValue)) {
+            return parseCounter(rawValue);
+        }
+        if (!enabled) {
+            return 0L;
+        }
+        return getEmbeddingTokenBalance(userId);
     }
 
     // 批量查询分片上限：防止 MGET 阻塞 Redis 单线程、IN 列表过长拖慢 MySQL

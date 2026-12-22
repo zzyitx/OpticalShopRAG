@@ -17,9 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.PrimitiveIterator;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.IntStream;
 
 public class UsageQuotaService {
 
@@ -220,16 +218,26 @@ public class UsageQuotaService {
         }
 
         String day = currentDay();
-        boolean llm = properties.getLlm().isEnabled();
-        boolean embedding = properties.getEmbedding().isEnabled();
+        boolean includeLlm = properties.getLlm().isEnabled();
+        boolean includeEmbedding = properties.getEmbedding().isEnabled();
         for (int start = 0; start < userIds.size(); start += USER_BATCH_SIZE) {
-            var batch = userIds.subList(start, Math.min(start + USER_BATCH_SIZE, userIds.size()));
-            var values = readCounters(batch, day, llm, embedding);
-            for (String userId : batch) {
+            int end = Math.min(start + USER_BATCH_SIZE, userIds.size());
+            List<String> batchUserIds = userIds.subList(start, end);
+            List<UserDailyCounters> batchCounters = readBatchCounters(batchUserIds, day, includeLlm, includeEmbedding);
+            int userIndex = 0;
+            for (String userId : batchUserIds) {
+                UserDailyCounters counters = batchCounters.get(userIndex++);
                 boolean managed = isQuotaManaged(userId);
-                result.put(userId, new UserUsageSnapshot(day, values.nextLong(),
-                        managed && llm ? buildQuotaView(properties.getLlm(), values) : DISABLED,
-                        managed && embedding ? buildQuotaView(properties.getEmbedding(), values) : DISABLED));
+                QuotaView llmView = DISABLED;
+                if (managed && includeLlm) {
+                    llmView = buildQuotaView(properties.getLlm(), counters.llmUsedTokens, counters.llmRequestCount);
+                }
+                QuotaView embeddingView = DISABLED;
+                if (managed && includeEmbedding) {
+                    embeddingView = buildQuotaView(properties.getEmbedding(), counters.embeddingUsedTokens,
+                            counters.embeddingRequestCount);
+                }
+                result.put(userId, new UserUsageSnapshot(day, counters.chatRequestCount, llmView, embeddingView));
             }
         }
         return result;
@@ -243,12 +251,24 @@ public class UsageQuotaService {
         int normalizedDays = Math.max(1, Math.min(days, properties.getRetentionDays()));
         LocalDate today = LocalDate.now(ZoneId.systemDefault());
 
-        // 历史统计不含系统账号，但需保留停用前的两类额度用量。
-        List<String> managed = userIds.stream().filter(this::isQuotaManaged).toList();
-        return IntStream.range(0, normalizedDays)
-                .mapToObj(offset -> today.minusDays(normalizedDays - 1L - offset))
-                .map(day -> buildDailyAggregate(managed, day))
-                .toList();
+        // 历史统计不含系统账号。即使没有受管用户，也需保留每天的零值。
+        List<String> managedUserIds = filterManagedUserIds(userIds);
+        List<DailyUsageAggregate> aggregates = new ArrayList<>(normalizedDays);
+        LocalDate startDay = today.minusDays(normalizedDays - 1L);
+        for (LocalDate day = startDay; !day.isAfter(today); day = day.plusDays(1)) {
+            aggregates.add(buildDailyAggregate(managedUserIds, day));
+        }
+        return List.copyOf(aggregates);
+    }
+
+    protected List<String> filterManagedUserIds(List<String> userIds) {
+        List<String> managedUserIds = new ArrayList<>(userIds.size());
+        for (String userId : userIds) {
+            if (isQuotaManaged(userId)) {
+                managedUserIds.add(userId);
+            }
+        }
+        return managedUserIds;
     }
 
     public int estimateChatTokens(List<Map<String, String>> messages) {
@@ -378,45 +398,69 @@ public class UsageQuotaService {
         ensureExpiry(metricKey, retentionTtlSeconds());
     }
 
-    private QuotaView buildQuotaView(UsageQuotaProperties.DailyTokenQuota quota, PrimitiveIterator.OfLong values) {
-        long usedTokens = values.nextLong();
-        long requestCount = values.nextLong();
+    private QuotaView buildQuotaView(UsageQuotaProperties.DailyTokenQuota quota, long usedTokens, long requestCount) {
         long limitTokens = quota.getDayMaxTokens();
         long remainingTokens = Math.max(limitTokens - usedTokens, 0);
         return new QuotaView(true, usedTokens, limitTokens, remainingTokens, requestCount);
     }
 
-    /** MGET 按用户依次返回聊天次数、LLM 用量和次数、Embedding 用量和次数；未启用的组不占位。 */
-    private PrimitiveIterator.OfLong readCounters(List<String> batch, String day, boolean llm, boolean embedding) {
-        List<String> keys = new ArrayList<>(batch.size() * 5);
-        for (String id : batch) {
+    /** 同一用户在指定日期的计数，未查询的额度组保留零值。 */
+    private static class UserDailyCounters {
+        private long chatRequestCount;
+        private long llmUsedTokens;
+        private long llmRequestCount;
+        private long embeddingUsedTokens;
+        private long embeddingRequestCount;
+    }
+
+    private List<UserDailyCounters> readBatchCounters(List<String> batchUserIds, String day,
+                                                       boolean includeLlm, boolean includeEmbedding) {
+        List<String> keys = new ArrayList<>(batchUserIds.size() * 5);
+        for (String id : batchUserIds) {
             keys.add(buildMetricKey("chat", id, day));
             if (!isQuotaManaged(id)) {
                 continue;
             }
-            if (llm) {
+            if (includeLlm) {
                 keys.add(buildQuotaKey("llm", id, day));
                 keys.add(buildMetricKey("llm", id, day));
             }
-            if (embedding) {
+            if (includeEmbedding) {
                 keys.add(buildQuotaKey("embedding", id, day));
                 keys.add(buildMetricKey("embedding", id, day));
             }
         }
         List<String> values = stringRedisTemplate.opsForValue().multiGet(keys);
-        return IntStream.range(0, keys.size())
-                .mapToLong(i -> parseCounter(keys.get(i), values == null ? null : values.get(i)))
-                .iterator();
+
+        // MGET 结果与上方的键顺序一致。非受管账号只占聊天次数一项，未查询的额度组不占位。
+        List<UserDailyCounters> batchCounters = new ArrayList<>(batchUserIds.size());
+        int valueIndex = 0;
+        for (String userId : batchUserIds) {
+            UserDailyCounters counters = new UserDailyCounters();
+            counters.chatRequestCount = readCounterAt(keys, values, valueIndex++);
+            boolean managed = isQuotaManaged(userId);
+            if (managed && includeLlm) {
+                counters.llmUsedTokens = readCounterAt(keys, values, valueIndex++);
+                counters.llmRequestCount = readCounterAt(keys, values, valueIndex++);
+            }
+            if (managed && includeEmbedding) {
+                counters.embeddingUsedTokens = readCounterAt(keys, values, valueIndex++);
+                counters.embeddingRequestCount = readCounterAt(keys, values, valueIndex++);
+            }
+            batchCounters.add(counters);
+        }
+        return batchCounters;
     }
 
-    private long parseCounter(String key, String value) {
+    private long readCounterAt(List<String> keys, List<String> values, int index) {
+        String value = values == null ? null : values.get(index);
         if (value == null || value.isBlank()) {
             return 0L;
         }
         try {
             return Long.parseLong(value);
         } catch (NumberFormatException e) {
-            logger.warn("无法解析 usage counter: key={}, value={}", key, value);
+            logger.warn("无法解析 usage counter: key={}, value={}", keys.get(index), value);
             return 0L;
         }
     }
@@ -538,14 +582,16 @@ public class UsageQuotaService {
         long embeddingRequestCount = 0L;
 
         for (int start = 0; start < userIds.size(); start += USER_BATCH_SIZE) {
-            var batch = userIds.subList(start, Math.min(start + USER_BATCH_SIZE, userIds.size()));
-            var values = readCounters(batch, dayString, true, true);
-            while (values.hasNext()) {
-                chatRequestCount += values.nextLong();
-                llmUsedTokens += values.nextLong();
-                llmRequestCount += values.nextLong();
-                embeddingUsedTokens += values.nextLong();
-                embeddingRequestCount += values.nextLong();
+            int end = Math.min(start + USER_BATCH_SIZE, userIds.size());
+            List<String> batchUserIds = userIds.subList(start, end);
+            // 即使当前已停用额度，也要统计停用前两类 Token 的历史用量。
+            List<UserDailyCounters> batchCounters = readBatchCounters(batchUserIds, dayString, true, true);
+            for (UserDailyCounters counters : batchCounters) {
+                chatRequestCount += counters.chatRequestCount;
+                llmUsedTokens += counters.llmUsedTokens;
+                llmRequestCount += counters.llmRequestCount;
+                embeddingUsedTokens += counters.embeddingUsedTokens;
+                embeddingRequestCount += counters.embeddingRequestCount;
             }
         }
 

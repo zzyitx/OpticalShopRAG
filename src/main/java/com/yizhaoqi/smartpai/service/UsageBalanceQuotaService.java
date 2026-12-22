@@ -147,41 +147,44 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         }
 
         // system 前缀账号不参与额度管理，不触发余额初始化
-        List<String> managedIds = userIds.stream().filter(this::isQuotaManaged).toList();
+        List<String> managedUserIds = filterManagedUserIds(userIds);
         boolean anyQuotaEnabled = properties.getLlm().isEnabled() || properties.getEmbedding().isEnabled();
-        // 两类额度均停用时只取每日聊天数，不为禁用视图引入 Redis/充值汇总的故障依赖
-        UserTokenService.UserUsageCounters counters = anyQuotaEnabled
-                ? userTokenService.getUserUsageCounters(managedIds)
-                : new UserTokenService.UserUsageCounters(Map.of(), Map.of(), Map.of(), Map.of());
+        UserTokenService.UserUsageCounters counters;
+        if (anyQuotaEnabled) {
+            counters = userTokenService.getUserUsageCounters(managedUserIds);
+        } else {
+            // 两类额度均停用时只查每日聊天数，跳过 Redis 和充值汇总。
+            counters = new UserTokenService.UserUsageCounters(Map.of(), Map.of(), Map.of(), Map.of());
+        }
         LocalDate today = LocalDate.now();
         Map<String, Long> chatCounts = userTokenService.getUserDailyChatCounts(userIds, today);
 
-        Map<String, UserTokenIncreaseStat> llmStats = new HashMap<>();
-        Map<String, UserTokenIncreaseStat> embeddingStats = new HashMap<>();
+        Map<String, UserTokenIncreaseStat> llmStatsMap = new HashMap<>();
+        Map<String, UserTokenIncreaseStat> embeddingStatsMap = new HashMap<>();
         if (anyQuotaEnabled) {
-            for (UserTokenIncreaseStat stat : userTokenService.getUserIncreaseStats(managedIds)) {
+            for (UserTokenIncreaseStat stat : userTokenService.getUserIncreaseStats(managedUserIds)) {
                 if (stat.tokenType() == UserTokenRecord.TokenType.LLM) {
-                    llmStats.put(stat.userId(), stat);
+                    llmStatsMap.put(stat.userId(), stat);
                 } else if (stat.tokenType() == UserTokenRecord.TokenType.EMBEDDING) {
-                    embeddingStats.put(stat.userId(), stat);
+                    embeddingStatsMap.put(stat.userId(), stat);
                 }
             }
         }
 
         String day = today.format(DAY_FORMATTER);
         for (String userId : userIds) {
-            result.put(userId, new UserUsageSnapshot(
-                    day,
-                    chatCounts.getOrDefault(userId, 0L),
-                    buildQuotaView(userId, properties.getLlm(),
-                            counters.llmBalances().getOrDefault(userId, 0L),
-                            llmStats.get(userId),
-                            counters.llmRequestCounts().getOrDefault(userId, 0L)),
-                    buildQuotaView(userId, properties.getEmbedding(),
-                            counters.embeddingBalances().getOrDefault(userId, 0L),
-                            embeddingStats.get(userId),
-                            counters.embeddingRequestCounts().getOrDefault(userId, 0L))
-            ));
+            long chatCount = chatCounts.getOrDefault(userId, 0L);
+            long llmBalance = counters.llmBalances().getOrDefault(userId, 0L);
+            long llmRequestCount = counters.llmRequestCounts().getOrDefault(userId, 0L);
+            UserTokenIncreaseStat llmStat = llmStatsMap.get(userId);
+            QuotaView llmView = buildQuotaView(userId, properties.getLlm(), llmBalance, llmStat, llmRequestCount);
+
+            long embeddingBalance = counters.embeddingBalances().getOrDefault(userId, 0L);
+            long embeddingRequestCount = counters.embeddingRequestCounts().getOrDefault(userId, 0L);
+            UserTokenIncreaseStat embeddingStat = embeddingStatsMap.get(userId);
+            QuotaView embeddingView = buildQuotaView(userId, properties.getEmbedding(), embeddingBalance,
+                    embeddingStat, embeddingRequestCount);
+            result.put(userId, new UserUsageSnapshot(day, chatCount, llmView, embeddingView));
         }
         return result;
     }
@@ -194,10 +197,17 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         if (!isQuotaManaged(userId) || !quota.isEnabled()) {
             return new QuotaView(false, 0, 0, 0, 0);
         }
-        long limit = stat == null ? 0L : stat.totalAmount();
-        // Redis 重建后计数可能从零重新累加；只有缺少消费流水时才回退到旧计数。
-        long requests = stat != null && stat.settledRequests() != null ? stat.settledRequests() : cachedRequests;
-        return new QuotaView(true, limit - balance, limit, balance, requests);
+        long limit = 0L;
+        long requestCount = cachedRequests;
+        if (stat != null) {
+            limit = stat.totalAmount();
+            // Redis 重建后计数可能从零重新累加，有消费流水时必须以账本为准。
+            if (stat.settledRequests() != null) {
+                requestCount = stat.settledRequests();
+            }
+        }
+        long usedTokens = limit - balance;
+        return new QuotaView(true, usedTokens, limit, balance, requestCount);
     }
 
     /** 余额模式按流水日期聚合全体用户，缺少记录的日期补零。 */
@@ -207,53 +217,38 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         LocalDate today = LocalDate.now(ZoneId.systemDefault());
         LocalDate startDay = today.minusDays(normalizedDays - 1);
 
-        // 查询所有用户，在这个时间段内的数据统计
-        List<DailyUsageStat> llmStat = userTokenService.getDailyStatsByType(startDay, today, UserTokenRecord.TokenType.LLM);
-        List<DailyUsageStat> embeddingStat = userTokenService.getDailyStatsByType(startDay, today, UserTokenRecord.TokenType.EMBEDDING);
+        List<DailyUsageStat> llmStats = userTokenService.getDailyStatsByType(startDay, today, UserTokenRecord.TokenType.LLM);
+        List<DailyUsageStat> embeddingStats = userTokenService.getDailyStatsByType(startDay, today,
+                UserTokenRecord.TokenType.EMBEDDING);
+        List<DailyReqCountStat> chatStats = userTokenService.getDailyReqCountStats(startDay, today);
 
-        List<DailyReqCountStat> reqCountStat = userTokenService.getDailyReqCountStats(startDay, today);
+        // 同一天返回多条汇总时保留首条，避免重复计入。
+        Map<LocalDate, DailyUsageStat> llmByDay = new HashMap<>();
+        for (DailyUsageStat stat : llmStats) {
+            llmByDay.putIfAbsent(stat.recordDate(), stat);
+        }
+        Map<LocalDate, DailyUsageStat> embeddingByDay = new HashMap<>();
+        for (DailyUsageStat stat : embeddingStats) {
+            embeddingByDay.putIfAbsent(stat.recordDate(), stat);
+        }
+        Map<LocalDate, DailyReqCountStat> chatsByDay = new HashMap<>();
+        for (DailyReqCountStat stat : chatStats) {
+            chatsByDay.putIfAbsent(stat.recordDate(), stat);
+        }
 
-        // 将上面的数据，聚合成结果返回，需要开始时间到结束时间，如果中间缺了日期，则需要自动补全
-        List<DailyUsageAggregate> result = new ArrayList<>();
-
-        // 构建日期到统计数据的映射
-        java.util.Map<LocalDate, DailyUsageStat> llmStatMap = llmStat.stream()
-                .collect(java.util.stream.Collectors.toMap(
-                        DailyUsageStat::recordDate,
-                        stat -> stat,
-                        (existing, replacement) -> existing
-                ));
-
-        java.util.Map<LocalDate, DailyUsageStat> embeddingStatMap = embeddingStat.stream()
-                .collect(java.util.stream.Collectors.toMap(
-                        DailyUsageStat::recordDate,
-                        stat -> stat,
-                        (existing, replacement) -> existing
-                ));
-
-        java.util.Map<LocalDate, DailyReqCountStat> reqCountStatMap = reqCountStat.stream()
-                .collect(java.util.stream.Collectors.toMap(
-                        DailyReqCountStat::recordDate,
-                        stat -> stat,
-                        (existing, replacement) -> existing
-                ));
-
-        // 遍历所有日期，生成聚合结果
+        List<DailyUsageAggregate> result = new ArrayList<>(normalizedDays);
         for (LocalDate day = startDay; !day.isAfter(today); day = day.plusDays(1)) {
             String dayString = day.format(DAY_FORMATTER);
-
-            DailyUsageStat llmStatForDay = llmStatMap.get(day);
-            DailyUsageStat embeddingStatForDay = embeddingStatMap.get(day);
-            DailyReqCountStat reqCountStatForDay = reqCountStatMap.get(day);
-
-            result.add(new DailyUsageAggregate(
-                    dayString,
-                    reqCountStatForDay != null ? reqCountStatForDay.totalRequestCount() : 0L,
-                    llmStatForDay != null ? llmStatForDay.totalAmount() : 0L,
-                    llmStatForDay != null ? llmStatForDay.totalRequestCount() : 0L,
-                    embeddingStatForDay != null ? embeddingStatForDay.totalAmount() : 0L,
-                    embeddingStatForDay != null ? embeddingStatForDay.totalRequestCount() : 0L
-            ));
+            DailyReqCountStat chat = chatsByDay.get(day);
+            DailyUsageStat llm = llmByDay.get(day);
+            DailyUsageStat embedding = embeddingByDay.get(day);
+            long chatCount = chat == null ? 0L : chat.totalRequestCount();
+            long llmTokens = llm == null ? 0L : llm.totalAmount();
+            long llmRequests = llm == null ? 0L : llm.totalRequestCount();
+            long embeddingTokens = embedding == null ? 0L : embedding.totalAmount();
+            long embeddingRequests = embedding == null ? 0L : embedding.totalRequestCount();
+            result.add(new DailyUsageAggregate(dayString, chatCount, llmTokens, llmRequests,
+                    embeddingTokens, embeddingRequests));
         }
 
         return result;
