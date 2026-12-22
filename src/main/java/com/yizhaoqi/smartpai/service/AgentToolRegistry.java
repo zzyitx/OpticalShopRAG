@@ -12,11 +12,14 @@ import com.yizhaoqi.smartpai.model.StoreInventoryLedger;
 import com.yizhaoqi.smartpai.model.StoreInventoryStock;
 import com.yizhaoqi.smartpai.model.StoreProduct;
 import com.yizhaoqi.smartpai.repository.FileUploadRepository;
+import com.yizhaoqi.smartpai.security.PermissionAuthorization;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,6 +41,7 @@ public class AgentToolRegistry {
     private final ElasticsearchClient elasticsearchClient;
     private final FileUploadRepository fileUploadRepository;
     private final StoreQueryService storeQueryService;
+    private final PermissionAuthorization permissionAuthorization;
     private final List<AgentTool> tools;
     private final Map<String, ToolHandler> handlers;
 
@@ -46,13 +50,15 @@ public class AgentToolRegistry {
                              StringRedisTemplate stringRedisTemplate,
                              ElasticsearchClient elasticsearchClient,
                              FileUploadRepository fileUploadRepository,
-                             StoreQueryService storeQueryService) {
+                             StoreQueryService storeQueryService,
+                             PermissionAuthorization permissionAuthorization) {
         this.hybridSearchService = hybridSearchService;
         this.deepSeekClient = deepSeekClient;
         this.stringRedisTemplate = stringRedisTemplate;
         this.elasticsearchClient = elasticsearchClient;
         this.fileUploadRepository = fileUploadRepository;
         this.storeQueryService = storeQueryService;
+        this.permissionAuthorization = permissionAuthorization;
         this.tools = List.of(
                 searchKnowledgeTool(),
                 generateSummaryTool(),
@@ -105,16 +111,34 @@ public class AgentToolRegistry {
     private ToolExecutionResult executeSearchKnowledge(Map<String, Object> arguments,
                                                        String userId,
                                                        Consumer<String> onChunk) {
+        return searchKnowledge(arguments, userId, 1);
+    }
+
+    ToolExecutionResult searchKnowledge(Map<String, Object> arguments, String userId, int startReferenceNumber) {
         requireUserId(userId);
         String query = getRequiredString(arguments, "query");
         int topK = getInt(arguments, "topK", DEFAULT_TOP_K, 1, MAX_SEARCH_DOCS);
 
-        List<SearchResult> results = hybridSearchService.searchWithPermission(query, userId, topK);
+        List<SearchResult> rawResults = hybridSearchService.searchWithPermission(query, userId, topK);
+        List<SearchResult> results = filterResultsWithFileMd5(rawResults);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("query", query);
         data.put("topK", topK);
         data.put("results", results);
-        return new ToolExecutionResult("search_knowledge", true, formatSearchResults(results), data);
+        String content = formatSearchResults(results, startReferenceNumber);
+        return new ToolExecutionResult("search_knowledge", true, content, data);
+    }
+
+    private List<SearchResult> filterResultsWithFileMd5(List<SearchResult> rawResults) {
+        List<SearchResult> results = new ArrayList<>(rawResults.size());
+        for (SearchResult result : rawResults) {
+            // 缺少文件指纹的片段无法定位预览，必须在分配引用编号前排除。
+            String fileMd5 = result.getFileMd5();
+            if (fileMd5 != null && !fileMd5.isBlank()) {
+                results.add(result);
+            }
+        }
+        return Collections.unmodifiableList(results);
     }
 
     private ToolExecutionResult executeGenerateSummary(Map<String, Object> arguments,
@@ -196,7 +220,7 @@ public class AgentToolRegistry {
     private ToolExecutionResult executeQueryProduct(Map<String, Object> arguments,
                                                     String userId,
                                                     Consumer<String> onChunk) {
-        requireUserId(userId);
+        requireStorePermission(userId, "store.product.view");
         StoreQueryService.QueryResult<StoreQueryService.ProductView> result = storeQueryService.queryProducts(
                 new StoreQueryService.ProductQuery(
                         getOptionalString(arguments, "sku"),
@@ -213,7 +237,7 @@ public class AgentToolRegistry {
     private ToolExecutionResult executeQueryInventory(Map<String, Object> arguments,
                                                       String userId,
                                                       Consumer<String> onChunk) {
-        requireUserId(userId);
+        requireStorePermission(userId, "store.inventory.view");
         StoreQueryService.QueryResult<StoreQueryService.InventoryView> result = storeQueryService.queryInventory(
                 new StoreQueryService.InventoryQuery(
                         getOptionalString(arguments, "sku"),
@@ -228,7 +252,7 @@ public class AgentToolRegistry {
     private ToolExecutionResult executeQueryStockFlow(Map<String, Object> arguments,
                                                       String userId,
                                                       Consumer<String> onChunk) {
-        requireUserId(userId);
+        requireStorePermission(userId, "store.inventory.view");
         StoreQueryService.QueryResult<StoreQueryService.StockFlowView> result = storeQueryService.queryStockFlows(
                 new StoreQueryService.StockFlowQuery(
                         getOptionalString(arguments, "sku"),
@@ -245,7 +269,7 @@ public class AgentToolRegistry {
     private ToolExecutionResult executeQuerySalesBill(Map<String, Object> arguments,
                                                       String userId,
                                                       Consumer<String> onChunk) {
-        requireUserId(userId);
+        requireStorePermission(userId, "store.sales-bill.view");
         StoreQueryService.QueryResult<StoreQueryService.SalesBillView> result = storeQueryService.querySalesBills(
                 new StoreQueryService.SalesBillQuery(
                         getOptionalString(arguments, "customerPhone"),
@@ -262,7 +286,7 @@ public class AgentToolRegistry {
     private ToolExecutionResult executeQueryStoreStats(Map<String, Object> arguments,
                                                        String userId,
                                                        Consumer<String> onChunk) {
-        requireUserId(userId);
+        requireStorePermission(userId, "store.dashboard.view");
         StoreQueryService.QueryResult<StoreQueryService.StoreStatsView> result = storeQueryService.queryStoreStats(
                 new StoreQueryService.StoreStatsQuery(
                         getDate(arguments, "startDate"),
@@ -423,27 +447,20 @@ public class AgentToolRegistry {
         return schema;
     }
 
-    private String formatSearchResults(List<SearchResult> results) {
+    private String formatSearchResults(List<SearchResult> results, int startReferenceNumber) {
         if (results == null || results.isEmpty()) {
             return "未检索到相关知识库片段。";
         }
 
         StringBuilder output = new StringBuilder("检索到 ").append(results.size()).append(" 个知识库片段。")
-                .append("请基于这些片段回答用户问题；不得声称知识库暂无相关信息。")
-                .append("如果片段信息不足，请说明“基于已检索片段只能确认……”并标注来源编号。");
+                .append("请按片段核对适用产品和条款，逐字使用支持该结论的来源标记。");
         for (int i = 0; i < results.size(); i++) {
             SearchResult result = results.get(i);
-            output.append("\n\n[").append(i + 1).append("] ");
-            if (result.getFileName() != null && !result.getFileName().isBlank()) {
-                output.append(result.getFileName()).append(" ");
-            }
-            output.append("(fileMd5=").append(result.getFileMd5())
-                    .append(", chunkId=").append(result.getChunkId());
+            int number = startReferenceNumber + i;
+            String label = result.getFileName() == null ? "unknown" : result.getFileName();
+            output.append("\n\n(来源#").append(number).append(": ").append(label);
             if (result.getPageNumber() != null) {
-                output.append(", page=").append(result.getPageNumber());
-            }
-            if (result.getScore() != null) {
-                output.append(", score=").append(String.format(Locale.ROOT, "%.4f", result.getScore()));
+                output.append(" | 第").append(result.getPageNumber()).append("页");
             }
             output.append(")\n")
                     .append(limitText(result.getMatchedChunkText() != null ? result.getMatchedChunkText() : result.getTextContent(), 1200));
@@ -573,6 +590,13 @@ public class AgentToolRegistry {
 
     private String nullToDash(Object value) {
         return value == null ? "-" : String.valueOf(value);
+    }
+
+    private void requireStorePermission(String userId, String permissionCode) {
+        // 经营工具在读取业务数据前使用对应 REST 接口的权限，只信任会话传入的用户 ID。
+        if (!permissionAuthorization.hasForUserId(userId, permissionCode)) {
+            throw new AccessDeniedException("当前账号无权查看这项门店经营数据。");
+        }
     }
 
     private void requireUserId(String userId) {

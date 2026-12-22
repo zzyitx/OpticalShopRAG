@@ -3,38 +3,90 @@ package com.yizhaoqi.smartpai.service;
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import com.yizhaoqi.smartpai.client.DeepSeekClient;
 import com.yizhaoqi.smartpai.model.StoreInventoryStock;
+import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.FileUploadRepository;
+import com.yizhaoqi.smartpai.repository.UserRepository;
+import com.yizhaoqi.smartpai.security.PermissionAuthorization;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.access.AccessDeniedException;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AgentToolRegistryTest {
 
     private StoreQueryService storeQueryService;
+    private PermissionService permissionService;
+    private User user;
     private AgentToolRegistry registry;
 
     @BeforeEach
     void setUp() {
         storeQueryService = Mockito.mock(StoreQueryService.class);
+        UserRepository userRepository = Mockito.mock(UserRepository.class);
+        user = new User();
+        user.setId(42L);
+        when(userRepository.findById(42L)).thenReturn(Optional.of(user));
+        permissionService = Mockito.mock(PermissionService.class);
         registry = new AgentToolRegistry(
                 Mockito.mock(HybridSearchService.class),
                 Mockito.mock(DeepSeekClient.class),
                 Mockito.mock(StringRedisTemplate.class),
                 Mockito.mock(ElasticsearchClient.class),
                 Mockito.mock(FileUploadRepository.class),
-                storeQueryService
+                storeQueryService,
+                new PermissionAuthorization(userRepository, permissionService)
         );
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "query_product, store.product.view",
+            "query_inventory, store.inventory.view",
+            "query_stock_flow, store.inventory.view",
+            "query_sales_bill, store.sales-bill.view",
+            "query_store_stats, store.dashboard.view"
+    })
+    void shouldOnlyExecuteStoreToolWithItsViewPermission(String toolName, String permission) {
+        assertThrows(AccessDeniedException.class, () -> registry.executeTool(toolName, Map.of(), "42"));
+        verifyNoInteractions(storeQueryService);
+
+        when(permissionService.hasPermission(user, permission)).thenReturn(true);
+        when(storeQueryService.queryProducts(any())).thenReturn(emptyQueryResult());
+        when(storeQueryService.queryInventory(any())).thenReturn(emptyQueryResult());
+        when(storeQueryService.queryStockFlows(any())).thenReturn(emptyQueryResult());
+        when(storeQueryService.querySalesBills(any())).thenReturn(emptyQueryResult());
+        when(storeQueryService.queryStoreStats(any())).thenReturn(emptyQueryResult());
+        assertTrue(registry.executeTool(toolName, Map.of(), "42").success());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "admin", "99"})
+    void missingOrUnknownSessionUserCannotReadStoreData(String userId) {
+        assertThrows(AccessDeniedException.class, () -> registry.executeTool("query_inventory", Map.of(), userId));
+        verifyNoInteractions(storeQueryService, permissionService);
+    }
+
+    private <T> StoreQueryService.QueryResult<T> emptyQueryResult() {
+        return new StoreQueryService.QueryResult<>("fixture", "测试数据", List.of(), List.of(), "空记录", 0, 10, false);
     }
 
     @Test
@@ -75,11 +127,12 @@ class AgentToolRegistryTest {
                         true
                 );
         when(storeQueryService.queryInventory(any(StoreQueryService.InventoryQuery.class))).thenReturn(queryResult);
+        when(permissionService.hasPermission(user, "store.inventory.view")).thenReturn(true);
 
         AgentToolRegistry.ToolExecutionResult result = registry.executeTool(
                 "query_inventory",
                 Map.of("sku", "FRAME-A123", "warningOnly", true, "limit", 100),
-                "admin"
+                "42"
         );
 
         assertEquals("query_inventory", result.toolName());

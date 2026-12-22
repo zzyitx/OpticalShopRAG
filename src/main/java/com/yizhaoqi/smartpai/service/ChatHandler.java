@@ -212,7 +212,7 @@ public class ChatHandler {
                     );
                     sendToolCallStatus(userId, generationId, conversationId, toolCall, "failed");
                 } else {
-                    executedToolResult = executeToolForReAct(userId, userMessage, generationId, conversationId, toolCall);
+                    executedToolResult = executeToolForReAct(userId, generationId, conversationId, toolCall);
                     executedToolCalls++;
                 }
                 messages.add(toolMessage(toolCall.id(), executedToolResult.content()));
@@ -248,7 +248,6 @@ public class ChatHandler {
     }
 
     private ExecutedToolResult executeToolForReAct(String userId,
-                                                   String userMessage,
                                                    String generationId,
                                                    String conversationId,
                                                    LlmProviderRouter.ToolCallDecision toolCall) {
@@ -257,24 +256,16 @@ public class ChatHandler {
         try {
             logger.info("ReAct 执行 Agent Tool: name={}, userId={}, generationId={}, toolCallId={}, args={}",
                     toolCall.name(), userId, generationId, toolCall.id(), toolCall.arguments());
-            Consumer<String> toolChunkConsumer = "generate_summary".equals(toolCall.name())
-                    ? chunk -> {
-                        if (chunk == null || chunk.isEmpty()) {
-                            return;
-                        }
-                        if (summaryStreamStarted.compareAndSet(false, true)) {
-                            appendStreamChunk(userId, generationId, conversationId, "\n\n");
-                        }
-                        appendStreamChunk(userId, generationId, conversationId, chunk);
-                    }
-                    : null;
-            AgentToolRegistry.ToolExecutionResult toolResult =
-                    agentToolRegistry.executeTool(toolCall.name(), toolCall.arguments(), userId, toolChunkConsumer);
-
-            // search_knowledge 返回的 SearchResult 列表与模型 prompt 中的 [N] 编号一一对应，
-            // 必须把它落到 generationReferenceMappings 里，否则前端点击引用拿不到 MD5/页码。
+            AgentToolRegistry.ToolExecutionResult toolResult;
             if ("search_knowledge".equals(toolCall.name())) {
-                replaceReferencesFromSearchTool(generationId, userMessage, toolResult);
+                toolResult = searchWithReferences(generationId, userId, toolCall.arguments());
+            } else {
+                Consumer<String> toolChunkConsumer = null;
+                if ("generate_summary".equals(toolCall.name())) {
+                    toolChunkConsumer = chunk -> appendSummaryChunk(userId, generationId, conversationId,
+                            summaryStreamStarted, chunk);
+                }
+                toolResult = agentToolRegistry.executeTool(toolCall.name(), toolCall.arguments(), userId, toolChunkConsumer);
             }
 
             String content = toolResult.content();
@@ -301,34 +292,41 @@ public class ChatHandler {
         }
     }
 
-    private void replaceReferencesFromSearchTool(String generationId,
-                                                 String userMessage,
-                                                 AgentToolRegistry.ToolExecutionResult toolResult) {
-        if (toolResult == null || toolResult.data() == null) {
+    private void appendSummaryChunk(String userId, String generationId, String conversationId,
+                                    AtomicBoolean summaryStreamStarted, String chunk) {
+        if (chunk == null || chunk.isEmpty()) {
             return;
         }
-        Object resultsObj = toolResult.data().get("results");
-        if (!(resultsObj instanceof List<?> rawList) || rawList.isEmpty()) {
-            return;
+        // 收到第一个非空片段才标记已推流，后续失败时不能让模型重复生成摘要。
+        if (summaryStreamStarted.compareAndSet(false, true)) {
+            appendStreamChunk(userId, generationId, conversationId, "\n\n");
         }
+        appendStreamChunk(userId, generationId, conversationId, chunk);
+    }
 
-        Map<Integer, ReferenceInfo> mapping = new HashMap<>();
-        int referenceNumber = 1;
-        for (Object item : rawList) {
-            if (!(item instanceof SearchResult result) || result.getFileMd5() == null) {
-                continue;
-            }
-            String fileLabel = result.getFileName() != null ? result.getFileName() : "unknown";
-            mapping.put(referenceNumber, buildReferenceInfo(result, fileLabel, userMessage));
-            referenceNumber++;
+    private AgentToolRegistry.ToolExecutionResult searchWithReferences(String generationId, String userId,
+                                                                       Map<String, Object> arguments) {
+        // 同一回答的工具调用顺序执行，本轮从已有引用的下一个编号开始。
+        Map<Integer, ReferenceInfo> previousMapping = generationReferenceMappings.getOrDefault(generationId, Map.of());
+        int startReferenceNumber = previousMapping.size() + 1;
+        AgentToolRegistry.ToolExecutionResult toolResult =
+                agentToolRegistry.searchKnowledge(arguments, userId, startReferenceNumber);
+
+        Map<String, Object> data = toolResult.data();
+        String query = (String) data.get("query");
+        List<?> results = (List<?>) data.get("results");
+        // 按工具返回的过滤后顺序登记，保证预览和历史快照中的编号与模型看到的来源一致。
+        Map<Integer, ReferenceInfo> updatedMapping = new HashMap<>(previousMapping);
+        for (int i = 0; i < results.size(); i++) {
+            SearchResult result = (SearchResult) results.get(i);
+            String label = result.getFileName() == null ? "unknown" : result.getFileName();
+            updatedMapping.put(startReferenceNumber + i, buildReferenceInfo(result, label, query));
         }
-        if (mapping.isEmpty()) {
-            return;
+        if (updatedMapping.size() > previousMapping.size()) {
+            generationReferenceMappings.put(generationId, updatedMapping);
+            chatGenerationStateService.updateReferenceMappings(generationId, toSerializableReferenceMappings(updatedMapping));
         }
-        // 模型每次 search_knowledge 都会拿到 [1]..[K] 重新编号，因此按"覆盖"语义保存最新一次的引用映射。
-        generationReferenceMappings.put(generationId, mapping);
-        chatGenerationStateService.updateReferenceMappings(generationId, toSerializableReferenceMappings(mapping));
-        logger.info("ReAct search_knowledge 引用映射已刷新: generationId={}, count={}", generationId, mapping.size());
+        return toolResult;
     }
 
     private record ExecutedToolResult(String content, boolean streamedToUser) {
