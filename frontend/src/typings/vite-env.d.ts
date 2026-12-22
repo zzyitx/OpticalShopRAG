@@ -72,6 +72,8 @@ declare namespace Env {
      * Only valid in the development environment
      */
     readonly VITE_HTTP_PROXY?: CommonType.YesOrNo;
+    /** HTTP 请求超时毫秒数；未设置或无效时使用 10000。 */
+    readonly VITE_HTTP_TIMEOUT?: string;
     /**
      * The auth route mode
      *

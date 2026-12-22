@@ -9,11 +9,25 @@ import type { RequestInstanceState } from './type';
 
 const isHttpProxy = import.meta.env.DEV && import.meta.env.VITE_HTTP_PROXY === 'Y';
 const { baseURL } = getServiceBaseURL(import.meta.env, isHttpProxy);
+const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+
+// 本地通过 SSH 连接远端依赖时允许调整等待时间，避免成功响应被客户端提前中断。
+function resolveRequestTimeout() {
+  const configuredTimeout = Number(import.meta.env.VITE_HTTP_TIMEOUT);
+  if (Number.isFinite(configuredTimeout) && configuredTimeout > 0) {
+    return configuredTimeout;
+  }
+
+  return DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
+const requestTimeout = resolveRequestTimeout();
 
 function getFlatRequest(options: Partial<RequestOption<App.Service.Response>> = {}) {
   const request = createFlatRequest<App.Service.Response, RequestInstanceState>(
     {
-      baseURL
+      baseURL,
+      timeout: requestTimeout
     },
     {
       async onRequest(config) {
