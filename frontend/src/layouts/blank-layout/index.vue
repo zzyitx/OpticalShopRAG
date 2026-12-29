@@ -9,5 +9,3 @@ defineOptions({
 <template>
   <GlobalContent :show-padding="false" />
 </template>
-
-<style scoped></style>

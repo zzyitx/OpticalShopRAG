@@ -7,9 +7,7 @@ const local: App.I18n.Schema = {
     updateCancel: '稍后再说'
   },
   common: {
-    action: '操作',
     add: '新增',
-    addSuccess: '添加成功',
     backToHome: '返回首页',
     batchDelete: '批量删除',
     cancel: '取消',
@@ -17,45 +15,23 @@ const local: App.I18n.Schema = {
     check: '勾选',
     expandColumn: '展开列',
     columnSetting: '列设置',
-    config: '配置',
     confirm: '确认',
-    delete: '删除',
     deleteSuccess: '删除成功',
     confirmDelete: '确认删除吗？',
-    edit: '编辑',
-    warning: '警告',
     error: '错误',
-    index: '序号',
     keywordSearch: '请输入关键词搜索',
     logout: '退出登录',
     logoutConfirm: '确认退出登录吗？',
     lookForward: '敬请期待',
-    modify: '修改',
-    modifySuccess: '修改成功',
     noData: '无数据',
-    operate: '操作',
-    pleaseCheckValue: '请检查输入的值是否合法',
     refresh: '刷新',
-    reset: '重置',
     search: '搜索',
     switch: '切换',
     tip: '提示',
-    trigger: '触发',
-    update: '更新',
-    updateSuccess: '更新成功',
-    userCenter: '个人中心',
     yesOrNo: {
       yes: '是',
       no: '否'
     }
-  },
-  request: {
-    logout: '请求失败后登出用户',
-    logoutMsg: '用户状态失效，请重新登录',
-    logoutWithModal: '请求失败后弹出模态框再登出用户',
-    logoutWithModalMsg: '用户状态失效，请重新登录',
-    refreshToken: '请求的token已过期，刷新token',
-    tokenExpired: 'token已过期'
   },
   theme: {
     themeSchema: {
@@ -188,8 +164,6 @@ const local: App.I18n.Schema = {
         passwordPlaceholder: '请输入密码',
         confirmPasswordPlaceholder: '请再次输入密码',
         inviteCodePlaceholder: '请输入邀请码',
-        codeLogin: '验证码登录',
-        confirm: '确定',
         back: '返回',
         validateSuccess: '验证成功',
         loginSuccess: '登录成功',
@@ -197,13 +171,7 @@ const local: App.I18n.Schema = {
       },
       pwdLogin: {
         title: '密码登录',
-        rememberMe: '记住用户名和密码',
-        forgetPassword: '忘记密码？',
-        register: '注册账号',
-        otherAccountLogin: '其他账号登录',
-        otherLoginMode: '其他登录方式',
-        superAdmin: '超级管理员',
-        admin: '管理员',
+        rememberMe: '记住用户名',
         user: '普通用户'
       },
       codeLogin: {
@@ -270,8 +238,6 @@ const local: App.I18n.Schema = {
     fullscreen: '全屏',
     fullscreenExit: '退出全屏',
     reload: '刷新页面',
-    collapse: '折叠菜单',
-    expand: '展开菜单',
     pin: '固定',
     unpin: '取消固定'
   },

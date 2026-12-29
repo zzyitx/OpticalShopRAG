@@ -74,5 +74,3 @@ const swatches: string[] = [
     </SettingItem>
   </div>
 </template>
-
-<style scoped></style>

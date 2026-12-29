@@ -14,8 +14,6 @@ import java.util.Optional;
 
 public interface StoreOutboundOrderRepository extends JpaRepository<StoreOutboundOrder, Long> {
 
-    Optional<StoreOutboundOrder> findByOrderNo(String orderNo);
-
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select orders from StoreOutboundOrder orders where orders.id = :id")
     Optional<StoreOutboundOrder> findByIdForUpdate(@Param("id") Long id);

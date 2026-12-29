@@ -6,7 +6,6 @@ defineOptions({
 });
 
 interface Props {
-  /** Whether to show the title */
   showTitle?: boolean;
 }
 
@@ -23,5 +22,3 @@ withDefaults(defineProps<Props>(), {
     </h2>
   </RouterLink>
 </template>
-
-<style scoped></style>

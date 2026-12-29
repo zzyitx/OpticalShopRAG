@@ -310,8 +310,7 @@ async function handleCreate() {
   submitting.value = true;
   const payload = {
     code: model.value.code.trim(),
-    maxUses: Number(model.value.maxUses),
-    expiresAt: null
+    maxUses: Number(model.value.maxUses)
   };
   const { error } = isEditing.value
     ? await fetchUpdateInviteCode(editingId.value!, payload)
@@ -476,5 +475,3 @@ onMounted(() => {
     </NModal>
   </div>
 </template>
-
-<style scoped></style>

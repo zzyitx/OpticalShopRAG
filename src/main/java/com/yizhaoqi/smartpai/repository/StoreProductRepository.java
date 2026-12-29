@@ -16,8 +16,6 @@ public interface StoreProductRepository extends JpaRepository<StoreProduct, Long
 
     List<StoreProduct> findBySkuIn(Collection<String> skuList);
 
-    boolean existsBySku(String sku);
-
     @Query("""
             select product from StoreProduct product
             where (:sku is null or lower(product.sku) = lower(:sku))

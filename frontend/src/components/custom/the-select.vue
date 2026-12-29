@@ -16,18 +16,15 @@ const {
   immediate = true,
   params = {},
   keyField = '',
-  selectFirst = false,
   searchKey = ''
 } = defineProps<{
   url: string;
   immediate?: boolean;
   params?: Record<string, any>;
   keyField?: string;
-  selectFirst?: boolean;
   searchKey?: string;
 }>();
 
-const attrs = useAttrs() as any;
 const searchKeyword = ref('');
 
 const queryParams = computed(() => {
@@ -46,8 +43,6 @@ const fetchOpts = async () => {
   if (!error) {
     if (keyField) opts.value = data[keyField];
     else opts.value = data;
-
-    if (selectFirst && opts.value.length > 0) model.value = opts.value[0][attrs['value-field']] as string | number;
   }
 };
 
@@ -91,5 +86,3 @@ function onUpdate(
     @search="onSearch"
   />
 </template>
-
-<style scoped></style>

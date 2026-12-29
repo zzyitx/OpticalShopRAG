@@ -51,12 +51,7 @@ public class ChatController {
             }
 
             String cmdToken = ChatWebSocketHandler.getInternalCmdToken();
-            
-            // 检查token是否有效
-            if (cmdToken == null || cmdToken.trim().isEmpty()) {
-                return ResponseEntity.status(500).body(responseBody(500, "Token生成失败", null));
-            }
-            
+
             return ResponseEntity.ok(responseBody(200, "获取WebSocket停止指令Token成功", Map.of("cmdToken", cmdToken)));
             
         } catch (Exception e) {

@@ -11,9 +11,7 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-import java.util.Locale;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * 管理员账号初始化器
@@ -23,9 +21,6 @@ import java.util.Set;
 @Order(1) // 设置优先级，确保在其他初始化器之前运行
 public class AdminUserInitializer implements CommandLineRunner {
     private static final Logger logger = LoggerFactory.getLogger(AdminUserInitializer.class);
-    private static final Set<String> WEAK_PASSWORDS = Set.of(
-            "admin123", "admin", "password", "123456", "12345678", "qwerty"
-    );
 
     @Autowired
     private UserRepository userRepository;
@@ -88,9 +83,6 @@ public class AdminUserInitializer implements CommandLineRunner {
         }
         if (adminPassword.length() < 12) {
             throw new IllegalStateException("admin.bootstrap.password 长度必须 >= 12");
-        }
-        if (WEAK_PASSWORDS.contains(adminPassword.toLowerCase(Locale.ROOT))) {
-            throw new IllegalStateException("admin.bootstrap.password 不能使用弱口令");
         }
     }
 }

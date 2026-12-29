@@ -73,9 +73,7 @@ public class InviteCodeService {
 
             inviteCode.setCode(code);
             inviteCode.setMaxUses(normalizedMaxUses);
-            inviteCode.setUsedCount(0);
             inviteCode.setExpiresAt(normalizedExpiresAt);
-            inviteCode.setEnabled(true);
             inviteCode.setCreatedBy(creator);
             inviteCodes.add(inviteCode);
             generatedCodes.add(code);
@@ -113,8 +111,7 @@ public class InviteCodeService {
     public void disable(Long id, String adminUsername) {
         validateAdmin(adminUsername, "disable");
 
-        InviteCode inviteCode = inviteCodeRepository.findById(id)
-                .orElseThrow(() -> new CustomException("Invite code not found", HttpStatus.NOT_FOUND));
+        InviteCode inviteCode = lockInviteCode(id);
         inviteCode.setEnabled(false);
         inviteCodeRepository.save(inviteCode);
     }
@@ -123,8 +120,7 @@ public class InviteCodeService {
     public void delete(Long id, String adminUsername) {
         validateAdmin(adminUsername, "delete");
 
-        InviteCode inviteCode = inviteCodeRepository.findById(id)
-                .orElseThrow(() -> new CustomException("Invite code not found", HttpStatus.NOT_FOUND));
+        InviteCode inviteCode = lockInviteCode(id);
         inviteCodeRepository.delete(inviteCode);
     }
 
@@ -132,8 +128,7 @@ public class InviteCodeService {
     public InviteCode update(Long id, String adminUsername, String code, Integer maxUses, LocalDateTime expiresAt) {
         validateAdmin(adminUsername, "edit");
 
-        InviteCode inviteCode = inviteCodeRepository.findById(id)
-                .orElseThrow(() -> new CustomException("Invite code not found", HttpStatus.NOT_FOUND));
+        InviteCode inviteCode = lockInviteCode(id);
 
         if (inviteCode.getUsedCount() > 0) {
             throw new CustomException("Used invite codes cannot be edited", HttpStatus.BAD_REQUEST);
@@ -155,6 +150,11 @@ public class InviteCodeService {
         inviteCode.setExpiresAt(expiresAt);
 
         return inviteCodeRepository.save(inviteCode);
+    }
+
+    private InviteCode lockInviteCode(Long id) {
+        return inviteCodeRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new CustomException("Invite code not found", HttpStatus.NOT_FOUND));
     }
 
     public Map<String, Object> list(Boolean enabled, int page, int size) {

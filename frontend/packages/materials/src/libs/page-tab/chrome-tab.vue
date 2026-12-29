@@ -54,5 +54,3 @@ defineSlots<Slots>();
     <div class=":soy: absolute right-7px h-16px w-1px bg-#1f2225" :class="[style['chrome-tab-divider']]"></div>
   </div>
 </template>
-
-<style scoped></style>

@@ -1,9 +1,6 @@
 package com.yizhaoqi.smartpai.service;
 
-import com.wechat.pay.java.core.Config;
 import com.wechat.pay.java.core.RSAAutoCertificateConfig;
-import com.wechat.pay.java.core.exception.ValidationException;
-import com.wechat.pay.java.core.notification.NotificationConfig;
 import com.wechat.pay.java.core.notification.NotificationParser;
 import com.wechat.pay.java.core.notification.RequestParam;
 import com.wechat.pay.java.service.payments.model.Transaction;
@@ -13,69 +10,61 @@ import com.wechat.pay.java.service.payments.nativepay.model.PrepayRequest;
 import com.wechat.pay.java.service.payments.nativepay.model.PrepayResponse;
 import com.wechat.pay.java.service.payments.nativepay.model.QueryOrderByOutTradeNoRequest;
 import com.wechat.pay.java.service.payments.nativepay.model.SceneInfo;
-import com.wechat.pay.java.service.refund.model.RefundNotification;
 import com.yizhaoqi.smartpai.config.WxPayConfig;
+import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.utils.HttpRequestUtil;
-import com.yizhaoqi.smartpai.utils.JsonUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.Data;
-import lombok.Getter;
 import lombok.experimental.Accessors;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.util.function.Function;
+import java.time.OffsetDateTime;
 
 /**
  * 微信支付服务
  * @author YiHui
  * @date 2026/3/18
  */
-@Slf4j
 @Service
 public class WxPayService {
 
     // 订单过期时间，官方默认有效期为2小时，这里我们设置为100分钟
     private final static int PAY_EXPIRE_TIME = 100 * 60 * 1000;
 
-    // 微信支付日期格式
-    public static final DateTimeFormatter WX_PAY_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'+08:00'");
     private final WxPayConfig wxPayConfig;
-
     private final NativePayService nativePayService;
-
+    private final NotificationParser notificationParser;
 
     public WxPayService(WxPayConfig wxPayConfig) {
         this.wxPayConfig = wxPayConfig;
         if (wxPayConfig.isEnable()) {
-            Config config = new RSAAutoCertificateConfig.Builder()
+            RSAAutoCertificateConfig config = new RSAAutoCertificateConfig.Builder()
                     .merchantId(wxPayConfig.getMerchantId())
                     .privateKey(wxPayConfig.getPrivateKeyContent())
                     .merchantSerialNumber(wxPayConfig.getMerchantSerialNumber())
                     .apiV3Key(wxPayConfig.getApiV3Key())
                     .build();
             nativePayService = new NativePayService.Builder().config(config).build();
+            // 通知和查单共享自动更新的证书配置，每次通知仍由 SDK 验签和解密。
+            notificationParser = new NotificationParser(config);
         } else {
             nativePayService = null;
+            notificationParser = null;
         }
     }
 
+    private void requireEnabled() {
+        if (nativePayService == null) {
+            throw new CustomException("微信支付未启用", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+    }
 
     /**
      * 唤起支付
-     * <a href="https://pay.weixin.qq.com/docs/merchant/apis/jsapi-payment/jsapi-transfer-payment.html">JSAPI调起支付</a>
-     *
-     * @return
      */
     public PrePayInfoResBo createOrder(PayOrderReq payReq) {
-        log.info("微信支付 >>>>>>>>>>>>>>>>> 请求：{}", JsonUtil.toStr(payReq));
-        // 微信下单
+        requireEnabled();
         String prePayId = createPayOrder(payReq);
         return buildPayInfo(payReq, prePayId);
     }
@@ -102,12 +91,7 @@ public class WxPayService {
         sceneInfo.setPayerClientIp(HttpRequestUtil.getClientIp());
         request.setSceneInfo(sceneInfo);
 
-        log.info("微信native下单, 微信请求参数: {}", JsonUtil.toStr(request));
-        if (nativePayService == null) {
-            throw new ValidationException("微信支付未启用");
-        }
         PrepayResponse response = nativePayService.prepay(request);
-        log.info("微信支付 >>>>>>>>>>>> 返回: {}", response.getCodeUrl());
         return response.getCodeUrl();
     }
 
@@ -118,7 +102,6 @@ public class WxPayService {
      * @param prePayId 微信返回的支付唤起code
      */
     private PrePayInfoResBo buildPayInfo(PayOrderReq payReq, String prePayId) {
-        // 结果封装返回
         PrePayInfoResBo prePay = new PrePayInfoResBo();
         prePay.setOutTradeNo(payReq.tradeNo());
         prePay.setAppId(wxPayConfig.getAppId());
@@ -128,6 +111,7 @@ public class WxPayService {
     }
 
     public PayCallbackBo queryOrder(String outTradeNo) {
+        requireEnabled();
         QueryOrderByOutTradeNoRequest request = new QueryOrderByOutTradeNoRequest();
         request.setMchid(wxPayConfig.getMerchantId());
         request.setOutTradeNo(outTradeNo);
@@ -138,11 +122,9 @@ public class WxPayService {
 
     /**
      * 微信支付回调
-     *
-     * @param request
-     * @return
      */
     public PayCallbackBo payCallback(HttpServletRequest request) {
+        requireEnabled();
         RequestParam requestParam = new RequestParam.Builder()
                 .serialNumber(request.getHeader("Wechatpay-Serial"))
                 .nonce(request.getHeader("Wechatpay-Nonce"))
@@ -150,110 +132,41 @@ public class WxPayService {
                 .signature(request.getHeader("Wechatpay-Signature"))
                 .body(HttpRequestUtil.readReqData(request))
                 .build();
-        log.info("微信回调v3 >>>>>>>>>>>>>>>>> {}", JsonUtil.toStr(requestParam));
-
-        NotificationConfig config = new RSAAutoCertificateConfig.Builder()
-                .merchantId(wxPayConfig.getMerchantId())
-                .privateKey(wxPayConfig.getPrivateKeyContent())
-                .merchantSerialNumber(wxPayConfig.getMerchantSerialNumber())
-                .apiV3Key(wxPayConfig.getApiV3Key())
-                .build();
-
-        NotificationParser parser = new NotificationParser(config);
-        // 验签、解密并转换成 Transaction（返回参数对象）
-        Transaction transaction = parser.parse(requestParam, Transaction.class);
-        log.info("微信支付回调 成功，解析: {}", JsonUtil.toStr(transaction));
-        return toBo(transaction);
+        return toBo(notificationParser.parse(requestParam, Transaction.class));
     }
-
-    /**
-     * 微信退款回调
-     * - 技术派目前没有实现退款流程，下面只是实现了回调，没有具体的业务场景
-     *
-     * @param request
-     * @return
-     */
-    @Transactional
-    public <T> ResponseEntity refundCallback(HttpServletRequest request, Function<T, Boolean> refundCallback) {
-        RequestParam requestParam = new RequestParam.Builder()
-                .serialNumber(request.getHeader("Wechatpay-Serial"))
-                .nonce(request.getHeader("Wechatpay-Nonce"))
-                .timestamp(request.getHeader("Wechatpay-Timestamp"))
-                .signature(request.getHeader("Wechatpay-Signature"))
-                .body(HttpRequestUtil.readReqData(request))
-                .build();
-        log.info("微信退款回调v3 >>>>>>>>>>>>>>>>> {}", JsonUtil.toStr(requestParam));
-
-        NotificationConfig config = new RSAAutoCertificateConfig.Builder()
-                .merchantId(wxPayConfig.getMerchantId())
-                .privateKey(wxPayConfig.getPrivateKeyContent())
-                .merchantSerialNumber(wxPayConfig.getMerchantSerialNumber())
-                .apiV3Key(wxPayConfig.getApiV3Key())
-                .build();
-
-        NotificationParser parser = new NotificationParser(config);
-
-        try {
-            // 验签、解密并转换成 Transaction（返回参数对象）
-            RefundNotification refundNotify = parser.parse(requestParam, RefundNotification.class);
-            log.info("微信退款回调 成功，解析: {}", JsonUtil.toStr(refundNotify));
-            boolean ans = refundCallback.apply((T) refundNotify);
-            if (ans) {
-                // 处理成功，返回 200 OK 状态码
-                return ResponseEntity.status(HttpStatus.OK).build();
-            } else {
-                // 处理异常，返回 500 服务器内部异常 状态码
-                return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-            }
-        } catch (ValidationException e) {
-            log.error("微信退款回调v3java失败=" + e.getMessage(), e);
-        }
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-    }
-
 
     private PayCallbackBo toBo(Transaction transaction) {
+        if (!wxPayConfig.getMerchantId().equals(transaction.getMchid())
+                || !wxPayConfig.getAppId().equals(transaction.getAppid())) {
+            throw new CustomException("支付商户或应用不匹配", HttpStatus.BAD_REQUEST);
+        }
         String outTradeNo = transaction.getOutTradeNo();
         RechargeStatusEnum payStatus = switch (transaction.getTradeState()) {
-            case SUCCESS:
-                yield RechargeStatusEnum.SUCCEED;
-            case NOTPAY:
-                yield RechargeStatusEnum.NOT_PAY;
-            case USERPAYING:
-                yield RechargeStatusEnum.PAYING;
-            default:
-                yield RechargeStatusEnum.FAIL;
+            case SUCCESS -> RechargeStatusEnum.SUCCEED;
+            case NOTPAY -> RechargeStatusEnum.NOT_PAY;
+            case USERPAYING -> RechargeStatusEnum.PAYING;
+            default -> RechargeStatusEnum.FAIL;
         };
+        var amount = transaction.getAmount();
+        if (payStatus == RechargeStatusEnum.SUCCEED && (amount == null || !"CNY".equals(amount.getCurrency())
+                || amount.getTotal() == null || amount.getTotal() <= 0)) {
+            throw new CustomException("支付金额或币种无效", HttpStatus.BAD_REQUEST);
+        }
         Long payTime = transaction.getSuccessTime() != null ? wxDayToTimestamp(transaction.getSuccessTime()) : null;
-        return new PayCallbackBo(outTradeNo, payTime, transaction.getTransactionId(), payStatus);
+        return new PayCallbackBo(outTradeNo, payTime, transaction.getTransactionId(), payStatus,
+                amount == null ? null : amount.getTotal());
     }
 
     /**
      * 微信的支付时间，转时间戳 "2018-06-08T10:34:56+08:00"
-     *
-     * @param day
-     * @return
      */
     public static Long wxDayToTimestamp(String day) {
-        LocalDateTime parse = LocalDateTime.parse(day, WX_PAY_FORMATTER);
-        return LocalDateTime.from(parse).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        return OffsetDateTime.parse(day).toInstant().toEpochMilli();
     }
 
 
-    @Getter
     public enum RechargeStatusEnum {
-        NOT_PAY(0, "待支付"),
-        PAYING(1, "支付中"),
-        SUCCEED(2, "支付成功"),
-        FAIL(3, "支付失败"),
-        ;
-        private Integer value;
-        private String desc;
-
-        RechargeStatusEnum(Integer value, String desc) {
-            this.value = value;
-            this.desc = desc;
-        }
+        NOT_PAY, PAYING, SUCCEED, FAIL
     }
 
     public record PayOrderReq(
@@ -289,7 +202,9 @@ public class WxPayService {
             /**
              * 支付状态
              */
-            RechargeStatusEnum payStatus) {
+            RechargeStatusEnum payStatus,
+            /** 渠道订单总金额（分），与商户订单核对，不使用优惠后的付款人金额。 */
+            Integer total) {
     }
 
     /**

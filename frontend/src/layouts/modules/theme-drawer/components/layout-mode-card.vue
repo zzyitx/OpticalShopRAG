@@ -8,16 +8,13 @@ defineOptions({
 });
 
 interface Props {
-  /** Layout mode */
   mode: UnionKey.ThemeLayoutMode;
-  /** Disabled */
   disabled?: boolean;
 }
 
 const props = defineProps<Props>();
 
 interface Emits {
-  /** Layout mode change */
   (e: 'update:mode', mode: UnionKey.ThemeLayoutMode): void;
 }
 
@@ -27,36 +24,21 @@ type LayoutConfig = Record<
   UnionKey.ThemeLayoutMode,
   {
     placement: PopoverPlacement;
-    headerClass: string;
-    menuClass: string;
-    mainClass: string;
   }
 >;
 
 const layoutConfig: LayoutConfig = {
   vertical: {
-    placement: 'bottom',
-    headerClass: '',
-    menuClass: 'w-1/3 h-full',
-    mainClass: 'w-2/3 h-3/4'
+    placement: 'bottom'
   },
   'vertical-mix': {
-    placement: 'bottom',
-    headerClass: '',
-    menuClass: 'w-1/4 h-full',
-    mainClass: 'w-2/3 h-3/4'
+    placement: 'bottom'
   },
   horizontal: {
-    placement: 'bottom',
-    headerClass: '',
-    menuClass: 'w-full h-1/4',
-    mainClass: 'w-full h-3/4'
+    placement: 'bottom'
   },
   'horizontal-mix': {
-    placement: 'bottom',
-    headerClass: '',
-    menuClass: 'w-full h-1/4',
-    mainClass: 'w-2/3 h-3/4'
+    placement: 'bottom'
   }
 };
 
@@ -90,5 +72,3 @@ function handleChangeMode(mode: UnionKey.ThemeLayoutMode) {
     </div>
   </div>
 </template>
-
-<style scoped></style>

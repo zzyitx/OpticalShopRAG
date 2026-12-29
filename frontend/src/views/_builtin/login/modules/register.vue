@@ -134,11 +134,6 @@ watch(
             alt="公众号二维码"
             class="invite-qr-image"
           />
-          <div v-else class="invite-qr-placeholder">
-            <icon-ant-design:wechat-outlined class="invite-qr-icon" />
-            <div class="invite-qr-title">公众号二维码位</div>
-            <div class="invite-qr-desc">后续把二维码地址填到 `qrCodeImageUrl`，这里会直接展示扫码入口。</div>
-          </div>
         </div>
 
         <div class="invite-side-steps">
@@ -360,35 +355,6 @@ watch(
   width: 100%;
   aspect-ratio: 1 / 1;
   object-fit: cover;
-}
-
-.invite-qr-placeholder {
-  display: flex;
-  aspect-ratio: 1 / 1;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  text-align: center;
-}
-
-.invite-qr-icon {
-  font-size: 42px;
-  color: rgb(var(--primary-600-color));
-}
-
-.invite-qr-title {
-  margin-top: 12px;
-  font-size: 14px;
-  font-weight: 700;
-  color: rgb(var(--primary-700-color));
-}
-
-.invite-qr-desc {
-  margin-top: 8px;
-  font-size: 12px;
-  line-height: 1.7;
-  color: rgb(var(--base-text-color) / 0.66);
 }
 
 .invite-channel-step {

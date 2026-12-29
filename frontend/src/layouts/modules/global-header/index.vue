@@ -62,5 +62,3 @@ const isDev = import.meta.env.DEV;
     </div>
   </DarkModeContainer>
 </template>
-
-<style scoped></style>

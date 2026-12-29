@@ -15,7 +15,6 @@ import org.springframework.data.redis.core.ValueOperations;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -79,64 +77,40 @@ class UserTokenServiceTest {
     }
 
     @Test
-    void missingBalanceInitializesViaSetnxAndRecordsGift() {
+    void missingBalancePreviewDoesNotIssueGiftOrWriteRedis() {
         when(valueOperations.multiGet(anyList())).thenReturn(Arrays.asList(null, null, null, null));
-        when(valueOperations.setIfAbsent(anyString(), anyString())).thenReturn(true);
-        when(userRepository.findById(1L)).thenReturn(Optional.empty());
-        when(userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(anyString(), any(), any()))
-                .thenReturn(0L);
-
         UserTokenService.UserUsageCounters counters = userTokenService.getUserUsageCounters(List.of("1"));
-
         assertEquals(10_000L, counters.llmBalances().get("1"));
         assertEquals(20_000L, counters.embeddingBalances().get("1"));
-        verify(valueOperations, times(2)).setIfAbsent(anyString(), anyString());
-        // LLM + Embedding 各一条"注册赠送"
-        verify(userTokenRecordRepository, times(2)).save(any());
-    }
-
-    @Test
-    void setnxLoserReadsWinnerValueWithoutRecordingGift() {
-        when(valueOperations.get(anyString())).thenReturn(null).thenReturn("777");
-        when(valueOperations.setIfAbsent(anyString(), anyString())).thenReturn(false);
-        when(userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(anyString(), any(), any()))
-                .thenReturn(0L);
-
-        Long balance = userTokenService.getLlmTokenBalance("1");
-
-        assertEquals(777L, balance);
+        verify(valueOperations, never()).setIfAbsent(anyString(), anyString());
         verify(userTokenRecordRepository, never()).save(any());
     }
 
     @Test
-    void ledgerExistsRestoresBalanceWithoutNewGift() {
-        // 已有充值/消费流水的账号丢失余额键：按账本恢复，不再重复赠送
-        when(valueOperations.get(anyString())).thenReturn(null);
-        when(userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
-                "1", UserTokenRecord.TokenType.LLM, UserTokenRecord.ChangeType.INCREASE)).thenReturn(1000L);
-        when(userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
-                "1", UserTokenRecord.TokenType.LLM, UserTokenRecord.ChangeType.CONSUME)).thenReturn(300L);
-        when(valueOperations.setIfAbsent(anyString(), anyString())).thenReturn(true);
-
-        Long balance = userTokenService.getLlmTokenBalance("1");
-
-        assertEquals(700L, balance);
-        verify(valueOperations).setIfAbsent(anyString(), eq("700"));
+    void rechecksLedgerUnderAccountLockBeforeIssuingGift() {
+        when(userTokenRecordRepository.balance("1", UserTokenRecord.TokenType.LLM)).thenReturn(null, 777L);
+        assertEquals(777L, userTokenService.getLlmTokenBalance("1"));
+        verify(userRepository).findForUpdateById(1L);
         verify(userTokenRecordRepository, never()).save(any());
     }
 
     @Test
-    void giftWriteFailureCompensatesBalanceKey() {
-        when(valueOperations.get(anyString())).thenReturn(null);
-        when(userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(anyString(), any(), any()))
-                .thenReturn(0L);
-        when(valueOperations.setIfAbsent(anyString(), anyString())).thenReturn(true);
+    void ordinaryBalanceReadDoesNotLockOrConsultRedis() {
+        when(userTokenRecordRepository.balance("1", UserTokenRecord.TokenType.LLM)).thenReturn(700L);
+        assertEquals(700L, userTokenService.getLlmTokenBalance("1"));
+        verify(valueOperations, never()).get(anyString());
+        verify(userRepository, never()).findForUpdateById(any());
+        verify(userTokenRecordRepository).balance("1", UserTokenRecord.TokenType.LLM);
+        verify(userTokenRecordRepository, never()).save(any());
+    }
+
+    @Test
+    void giftWriteFailureDoesNotPublishAnUncommittedBalance() {
+        when(userTokenRecordRepository.balance("1", UserTokenRecord.TokenType.LLM)).thenReturn(null);
         when(userTokenRecordRepository.save(any())).thenThrow(new RuntimeException("db down"));
-
         assertThrows(RuntimeException.class, () -> userTokenService.getLlmTokenBalance("1"));
-
-        // 写账失败必须删键补偿，避免有余额无流水
-        verify(stringRedisTemplate).delete(anyString());
+        verify(valueOperations, never()).setIfAbsent(anyString(), anyString());
+        verify(stringRedisTemplate, never()).delete(anyString());
     }
 
     @Test

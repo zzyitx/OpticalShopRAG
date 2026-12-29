@@ -20,9 +20,6 @@ import java.util.Optional;
 @Repository
 public interface UserDailyChatCountRepository extends JpaRepository<UserDailyChatCount, Long> {
 
-    /**
-     * 查找用户指定日期的对话记录
-     */
     Optional<UserDailyChatCount> findByUserIdAndRecordDate(String userId, LocalDate recordDate);
 
     /**
@@ -30,9 +27,6 @@ public interface UserDailyChatCountRepository extends JpaRepository<UserDailyCha
      */
     List<UserDailyChatCount> findByUserIdInAndRecordDate(List<String> userIds, LocalDate recordDate);
 
-    /**
-     * 查询用户最近 N 天指定 Token 类型的消耗统计（按日期分组）
-     */
     @Query("SELECT new com.yizhaoqi.smartpai.model.DailyReqCountStat( " +
             "r.recordDate, SUM(r.chatRequestCount)) " +
             "FROM UserDailyChatCount r " +
@@ -43,6 +37,4 @@ public interface UserDailyChatCountRepository extends JpaRepository<UserDailyCha
             @Param("endDate") LocalDate endDate
     );
 
-
 }
-

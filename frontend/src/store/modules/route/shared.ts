@@ -7,7 +7,6 @@ import { $t } from '@/locales';
  * Filter auth routes by roles
  *
  * @param routes Auth routes
- * @param roles Roles
  */
 export function filterAuthRoutesByRoles(routes: ElegantConstRoute[], role: string) {
   return routes.flatMap(route => filterAuthRouteByRoles(route, role));
@@ -17,7 +16,6 @@ export function filterAuthRoutesByRoles(routes: ElegantConstRoute[], role: strin
  * Filter auth route by roles
  *
  * @param route Auth route
- * @param roles Roles
  */
 function filterAuthRouteByRoles(route: ElegantConstRoute, role: string): ElegantConstRoute[] {
   const routeRoles = (route.meta && route.meta.roles) || [];
@@ -322,7 +320,6 @@ export function getBreadcrumbsByRoute(
  * @param treeMap
  */
 export function transformMenuToSearchMenus(menus: App.Global.Menu[], treeMap: App.Global.Menu[] = []) {
-  if (menus && menus.length === 0) return [];
   return menus.reduce((acc, cur) => {
     if (!cur.children) {
       acc.push(cur);

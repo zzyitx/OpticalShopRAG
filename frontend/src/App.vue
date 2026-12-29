@@ -54,5 +54,3 @@ const watermarkProps = computed<WatermarkProps>(() => {
     </AppProvider>
   </NConfigProvider>
 </template>
-
-<style scoped></style>

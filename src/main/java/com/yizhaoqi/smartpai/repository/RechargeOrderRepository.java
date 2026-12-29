@@ -2,7 +2,10 @@ package com.yizhaoqi.smartpai.repository;
 
 import com.yizhaoqi.smartpai.model.RechargeOrder;
 import com.yizhaoqi.smartpai.model.RechargeOrder.OrderStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -16,18 +19,16 @@ import java.util.Optional;
 @Repository
 public interface RechargeOrderRepository extends JpaRepository<RechargeOrder, Long> {
     
-    /**
-     * 根据业务单号查询订单
-     */
-    Optional<RechargeOrder> findByTradeNo(String tradeNo);
+    // 查单前仅投影状态，避免一级缓存中的旧实体覆盖稍后加锁读取的支付结果。
+    @Query("select o.status from RechargeOrder o where o.tradeNo = :tradeNo and o.userId = :userId")
+    Optional<OrderStatus> findOwnedStatus(String tradeNo, String userId);
+
+    Optional<RechargeOrder> findByTradeNoAndUserId(String tradeNo, String userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<RechargeOrder> findForUpdateByTradeNo(String tradeNo);
     
-    /**
-     * 根据用户 ID 查询订单列表
-     */
     List<RechargeOrder> findByUserIdOrderByCreatedAtDesc(String userId);
     
-    /**
-     * 根据用户 ID 和状态查询订单列表
-     */
     List<RechargeOrder> findByUserIdAndStatusOrderByCreatedAtDesc(String userId, OrderStatus status);
 }

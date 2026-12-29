@@ -4,14 +4,27 @@ import { nanoid } from '~/packages/utils/src';
 const maxConcurrentChunksPerFile = 4;
 
 export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () => {
+  const auth = useAuthStore();
   const tasks = ref<Api.KnowledgeBase.UploadTask[]>([]);
-  const activeUploads = ref<Set<string>>(new Set());
+  const activeUploads = new Set<Api.KnowledgeBase.UploadTask>();
+
+  function isCurrentTask(task: Api.KnowledgeBase.UploadTask) {
+    return task.userId === String(auth.userInfo.id) && tasks.value.includes(task);
+  }
+
+  // 正常退出和鉴权失效都停止排队及在途分片，迟到的回调通过任务对象身份被丢弃。
+  function resetUploads() {
+    tasks.value.forEach(task => task.requestIds?.forEach(id => request.cancelRequest(id)));
+    tasks.value = [];
+    activeUploads.clear();
+  }
 
   function mergeUploadedChunks(currentUploadedChunks: number[], latestUploadedChunks: number[]) {
     return Array.from(new Set([...currentUploadedChunks, ...latestUploadedChunks])).sort((a, b) => a - b);
   }
 
   async function uploadChunk(task: Api.KnowledgeBase.UploadTask, chunkIndex: number): Promise<boolean> {
+    if (!isCurrentTask(task)) return false;
     const totalChunks = Math.ceil(task.totalSize / chunkSize);
 
     const chunkStart = chunkIndex * chunkSize;
@@ -42,15 +55,9 @@ export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () 
 
     task.requestIds = task.requestIds.filter(id => id !== requestId);
 
-    if (error) return false;
-
-    // 更新任务状态
-    const updatedTask = tasks.value.find(t => t.fileMd5 === task.fileMd5);
-    if (!updatedTask) return true;
-
-    updatedTask.chunkIndex = chunkIndex;
-    updatedTask.uploadedChunks = mergeUploadedChunks(updatedTask.uploadedChunks, data.uploaded);
-    updatedTask.progress = Number.parseFloat(((updatedTask.uploadedChunks.length / totalChunks) * 100).toFixed(2));
+    if (error || !isCurrentTask(task)) return false;
+    task.uploadedChunks = mergeUploadedChunks(task.uploadedChunks, data.uploaded);
+    task.progress = Number.parseFloat(((task.uploadedChunks.length / totalChunks) * 100).toFixed(2));
 
     return true;
   }
@@ -82,24 +89,27 @@ export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () 
   }
 
   async function mergeFile(task: Api.KnowledgeBase.UploadTask) {
+    if (!isCurrentTask(task)) return false;
+    const requestId = nanoid();
+    task.requestIds ??= [];
+    task.requestIds.push(requestId);
     try {
       const { error, data } = await request<Api.KnowledgeBase.MergeResult>({
         url: '/upload/merge',
         method: 'POST',
+        headers: { [REQUEST_ID_KEY]: requestId },
         data: { fileMd5: task.fileMd5, fileName: task.fileName }
       });
-      if (error) return false;
+      if (error || !isCurrentTask(task)) return false;
 
-      // 更新任务状态为已完成
-      const index = tasks.value.findIndex(t => t.fileMd5 === task.fileMd5);
-      tasks.value[index].status = UploadStatus.Completed;
-      tasks.value[index].progress = 100;
-      tasks.value[index].estimatedEmbeddingTokens = data?.estimatedEmbeddingTokens;
-      tasks.value[index].estimatedChunkCount = data?.estimatedChunkCount;
-      tasks.value[index].vectorizationStatus = 'PROCESSING';
-      tasks.value[index].vectorizationErrorMessage = null;
-      tasks.value[index].actualEmbeddingTokens = undefined;
-      tasks.value[index].actualChunkCount = undefined;
+      task.status = UploadStatus.Completed;
+      task.progress = 100;
+      task.estimatedEmbeddingTokens = data?.estimatedEmbeddingTokens;
+      task.estimatedChunkCount = data?.estimatedChunkCount;
+      task.vectorizationStatus = 'PROCESSING';
+      task.vectorizationErrorMessage = null;
+      task.actualEmbeddingTokens = undefined;
+      task.actualChunkCount = undefined;
 
       if (data?.estimatedEmbeddingTokens) {
         const tokenLabel = Number(data.estimatedEmbeddingTokens).toLocaleString();
@@ -109,27 +119,37 @@ export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () 
       return true;
     } catch {
       return false;
+    } finally {
+      task.requestIds = task.requestIds.filter(id => id !== requestId);
     }
   }
 
-  /**
-   * 异步函数：将上传请求加入队列
-   *
-   * 本函数处理上传任务的排队和初始化工作它首先检查是否存在相同的文件， 如果不存在，则创建一个新的上传任务，并将其添加到任务队列中最后启动上传流程
-   *
-   * @param form 包含上传信息的表单，包括文件列表和是否公开的标签
-   * @returns 返回一个上传任务对象，无论是已存在的还是新创建的
-   */
-  async function enqueueUpload(form: Api.KnowledgeBase.Form) {
-    // 获取文件列表中的第一个文件
-    const file = form.fileList![0].file!;
-    // 计算文件的MD5值，用于唯一标识文件
-    const md5 = await calculateMD5(file);
+  // 续传状态属于当前登录用户，不能拿其他上传人的同内容记录发片。
+  async function resumeUpload(task: Api.KnowledgeBase.UploadTask, file: File) {
+    if (!isCurrentTask(task) || task.status !== UploadStatus.Break) return false;
+    const { error, data } = await request<Api.KnowledgeBase.Progress>({
+      url: '/upload/status',
+      params: { file_md5: task.fileMd5 }
+    });
+    if (error || !isCurrentTask(task) || task.status !== UploadStatus.Break) return false;
+    task.file = file;
+    task.progress = data.progress;
+    task.uploadedChunks = data.uploaded;
+    task.status = UploadStatus.Pending;
+    startUpload();
+    return true;
+  }
 
-    // 检查是否已存在相同文件
-    const existingTask = tasks.value.find(t => t.fileMd5 === md5);
+  async function enqueueUpload(form: Api.KnowledgeBase.Form) {
+    const file = form.fileList[0]?.file;
+    if (!auth.userInfo.id || !file) return;
+    const userId = String(auth.userInfo.id);
+    const queue = tasks.value;
+    const md5 = await calculateMD5(file);
+    if (queue !== tasks.value || userId !== String(auth.userInfo.id)) return;
+
+    const existingTask = tasks.value.find(t => t.userId === userId && t.fileMd5 === md5);
     if (existingTask) {
-      // 如果存在相同文件，直接返回该上传任务
       if (existingTask.status === UploadStatus.Completed) {
         window.$message?.error('文件已存在');
         return;
@@ -137,17 +157,14 @@ export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () 
         window.$message?.error('文件正在上传中');
         return;
       } else if (existingTask.status === UploadStatus.Break) {
-        existingTask.status = UploadStatus.Pending;
-        startUpload();
+        await resumeUpload(existingTask, file);
         return;
       }
     }
 
-    // 创建新的上传任务对象
     const newTask: Api.KnowledgeBase.UploadTask = {
+      userId,
       file,
-      chunk: null,
-      chunkIndex: 0,
       fileMd5: md5,
       fileName: file.name,
       totalSize: file.size,
@@ -163,40 +180,24 @@ export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () 
 
     newTask.orgTagName = form.orgTagName ?? null;
 
-    // 将新的上传任务添加到任务队列中
     tasks.value.push(newTask);
-    // 启动上传流程
     startUpload();
-    // 返回新的上传任务
   }
 
   /** 启动文件上传的异步函数 该函数负责从待上传队列中启动文件上传任务，并管理并发上传的数量 */
   async function startUpload() {
     // 限制可同时上传的文件个数
-    if (activeUploads.value.size >= 3) return;
-    // 获取待上传的文件
-    const pendingTasks = tasks.value.filter(
-      t => t.status === UploadStatus.Pending && !activeUploads.value.has(t.fileMd5)
+    if (activeUploads.size >= 3) return;
+    const task = tasks.value.find(
+      t => t.file && t.userId === String(auth.userInfo.id) && t.status === UploadStatus.Pending && !activeUploads.has(t)
     );
-
-    // 如果没有待上传的文件，则直接返回
-    if (pendingTasks.length === 0) return;
-
-    // 获取第一个待上传的文件
-    const task = pendingTasks[0];
+    if (!task) return;
     task.status = UploadStatus.Uploading;
-    activeUploads.value.add(task.fileMd5);
+    activeUploads.add(task);
 
-    // 计算文件总片数
     const totalChunks = Math.ceil(task.totalSize / chunkSize);
 
     try {
-      if (task.uploadedChunks.length === totalChunks) {
-        const success = await mergeFile(task);
-        if (!success) throw new Error('文件合并失败');
-        return;
-      }
-
       const pendingChunkIndexes: number[] = [];
       for (let i = 0; i < totalChunks; i += 1) {
         if (!task.uploadedChunks.includes(i)) {
@@ -206,31 +207,26 @@ export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () 
 
       await uploadChunksInParallel(task, pendingChunkIndexes);
 
-      const updatedTask = tasks.value.find(t => t.fileMd5 === task.fileMd5);
-      if (!updatedTask) return;
-
-      if (updatedTask.uploadedChunks.length !== totalChunks) {
+      if (!isCurrentTask(task)) return;
+      if (task.uploadedChunks.length !== totalChunks) {
         throw new Error('分片上传未完成');
       }
 
-      const success = await mergeFile(updatedTask);
+      const success = await mergeFile(task);
       if (!success) throw new Error('文件合并失败');
-    } catch (e) {
-      console.error('%c [ 👉 upload error 👈 ]-168', 'font-size:16px; background:#94cc97; color:#d8ffdb;', e);
-      // 如果上传失败，则将任务状态设置为中断
-      const index = tasks.value.findIndex(t => t.fileMd5 === task.fileMd5);
-      tasks.value[index].status = UploadStatus.Break;
+    } catch {
+      if (isCurrentTask(task)) task.status = UploadStatus.Break;
     } finally {
       // 无论成功或失败，都从活跃队列中移除
-      activeUploads.value.delete(task.fileMd5);
-      // 继续下一个任务
+      activeUploads.delete(task);
       startUpload();
     }
   }
 
   return {
     tasks,
-    activeUploads,
+    resetUploads,
+    resumeUpload,
     enqueueUpload,
     startUpload
   };

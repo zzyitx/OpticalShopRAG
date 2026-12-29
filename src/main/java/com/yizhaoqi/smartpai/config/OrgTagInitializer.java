@@ -46,10 +46,8 @@ public class OrgTagInitializer implements CommandLineRunner {
             return;
         }
 
-        // 创建默认组织标签
         createOrganizationTagIfNotExists(DEFAULT_TAG, DEFAULT_NAME, DEFAULT_DESCRIPTION, adminUser);
         
-        // 创建管理员组织标签
         createOrganizationTagIfNotExists(ADMIN_TAG, ADMIN_NAME, ADMIN_DESCRIPTION, adminUser);
         
         logger.info("组织标签初始化完成");
@@ -65,9 +63,6 @@ public class OrgTagInitializer implements CommandLineRunner {
                 .orElse(null);
     }
     
-    /**
-     * 如果组织标签不存在，则创建
-     */
     private void createOrganizationTagIfNotExists(String tagId, String name, String description, User creator) {
         logger.info("检查组织标签是否存在: {}", tagId);
         if (!organizationTagRepository.existsByTagId(tagId)) {

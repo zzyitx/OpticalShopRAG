@@ -155,7 +155,6 @@ public class UsageQuotaService {
         }
 
         if (!reservation.retainHistory() && !Boolean.TRUE.equals(stringRedisTemplate.hasKey(reservation.quotaKey()))) {
-            incrementMetricIfPresent(reservation);
             return;
         }
 
@@ -378,9 +377,6 @@ public class UsageQuotaService {
     }
 
     private void abortReservedTokens(List<TokenReservation> reservations) {
-        if (reservations == null || reservations.isEmpty()) {
-            return;
-        }
 
         for (int index = reservations.size() - 1; index >= 0; index--) {
             abortReservation(reservations.get(index));
@@ -466,9 +462,6 @@ public class UsageQuotaService {
     }
 
     private void ensureExpiry(String key, long expiresInSeconds) {
-        if (expiresInSeconds <= 0) {
-            expiresInSeconds = 86400;
-        }
         stringRedisTemplate.expire(key, expiresInSeconds, TimeUnit.SECONDS);
     }
 
@@ -541,9 +534,6 @@ public class UsageQuotaService {
             return new TokenReservationBundle(scope, userId, normalized, normalized.isEmpty());
         }
 
-        public static TokenReservationBundle noop(String scope, String userId) {
-            return new TokenReservationBundle(scope, userId, List.of(), true);
-        }
     }
 
     public record QuotaView(

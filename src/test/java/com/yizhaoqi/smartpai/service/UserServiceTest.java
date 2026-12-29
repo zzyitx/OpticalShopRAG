@@ -74,7 +74,6 @@ class UserServiceTest {
 
         userService.registerUser("testuser", "password123", null);
 
-        verify(userRepository, atLeastOnce()).save(any(User.class));
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
         verify(userRepository, atLeast(2)).save(userCaptor.capture());
         User savedUser = userCaptor.getAllValues().get(userCaptor.getAllValues().size() - 1);
@@ -148,8 +147,6 @@ class UserServiceTest {
     @Test
     void testEnsureDefaultOrgRequiresAdminWhenMissing() {
         when(userRepository.findByUsername("testuser")).thenReturn(Optional.empty());
-        when(registration.getMode()).thenReturn(RegistrationMode.OPEN);
-        when(registration.isInviteRequired()).thenReturn(false);
 
         when(organizationTagRepository.existsByTagId("DEFAULT")).thenReturn(false);
         when(userRepository.findAll()).thenReturn(List.of());

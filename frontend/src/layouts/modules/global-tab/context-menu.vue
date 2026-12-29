@@ -119,5 +119,3 @@ function handleDropdown(optionKey: App.Global.DropdownKey) {
     @select="handleDropdown"
   />
 </template>
-
-<style scoped></style>

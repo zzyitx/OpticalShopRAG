@@ -18,5 +18,3 @@ defineProps<Props>();
     <icon-gridicons-fullscreen v-else />
   </ButtonIcon>
 </template>
-
-<style scoped></style>

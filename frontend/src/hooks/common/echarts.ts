@@ -78,7 +78,6 @@ interface ChartHooks {
  * use echarts
  *
  * @param optionsFactory echarts options factory function
- * @param darkMode dark mode
  */
 export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: ChartHooks = {}) {
   const scope = effectScope();
@@ -120,7 +119,6 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
     return domRef.value && initialSize.width > 0 && initialSize.height > 0;
   }
 
-  /** is chart rendered */
   function isRendered() {
     return Boolean(domRef.value && chart);
   }
@@ -137,20 +135,13 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
 
     Object.assign(chartOptions, updatedOpts);
 
-    if (isRendered()) {
-      chart?.clear();
-    }
+    chart?.clear();
 
     chart?.setOption({ ...updatedOpts, backgroundColor: 'transparent' });
 
     await onUpdated?.(chart!);
   }
 
-  function setOptions(options: T) {
-    chart?.setOption(options);
-  }
-
-  /** render chart */
   async function render() {
     if (!isRendered()) {
       const chartTheme = darkMode.value ? 'dark' : 'light';
@@ -165,12 +156,10 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
     }
   }
 
-  /** resize chart */
   function resize() {
     chart?.resize();
   }
 
-  /** destroy chart */
   async function destroy() {
     if (!chart) return;
 
@@ -179,7 +168,6 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
     chart = null;
   }
 
-  /** change chart theme */
   async function changeTheme() {
     await destroy();
     await render();
@@ -203,12 +191,10 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
       return;
     }
 
-    // resize chart
     if (isRendered()) {
       resize();
     }
 
-    // render chart
     await render();
 
     if (chart) {
@@ -233,7 +219,6 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
 
   return {
     domRef,
-    updateOptions,
-    setOptions
+    updateOptions
   };
 }

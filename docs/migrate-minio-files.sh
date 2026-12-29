@@ -36,16 +36,13 @@ while IFS=$'\t' read -r file_md5 file_name user_id; do
 
     echo "处理: $file_name (MD5: $file_md5)"
 
-    # 检查旧路径是否存在
     if mc stat $MINIO_ALIAS/$MINIO_BUCKET/$OLD_PATH >/dev/null 2>&1; then
 
-        # 检查新路径是否已存在
         if mc stat $MINIO_ALIAS/$MINIO_BUCKET/$NEW_PATH >/dev/null 2>&1; then
             echo "  ⚠️  新路径已存在，删除旧路径"
             mc rm $MINIO_ALIAS/$MINIO_BUCKET/$OLD_PATH
             SKIP_COUNT=$((SKIP_COUNT + 1))
         else
-            # 复制到新路径
             if mc cp $MINIO_ALIAS/$MINIO_BUCKET/$OLD_PATH $MINIO_ALIAS/$MINIO_BUCKET/$NEW_PATH; then
                 # 删除旧路径
                 mc rm $MINIO_ALIAS/$MINIO_BUCKET/$OLD_PATH
@@ -69,10 +66,8 @@ echo "步骤 3: 验证迁移结果..."
 echo "MinIO merged 目录内容:"
 mc ls $MINIO_ALIAS/$MINIO_BUCKET/merged/
 
-# 清理临时文件
 rm -f /tmp/files_list.txt
 
-# 总结
 echo ""
 echo "=== 迁移完成 ==="
 echo "成功迁移: $SUCCESS_COUNT 个文件"

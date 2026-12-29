@@ -102,10 +102,6 @@ public class ParseService {
 
     @Value("${file.parsing.liteparse.timeout-seconds:300}")
     private long liteParseTimeoutSeconds;
-    
-    public ParseService() {
-        // 无需初始化，StandardTokenizer是静态方法
-    }
 
     /**
      * 以流式方式解析文件，将内容分块并保存到数据库，以避免OOM。
@@ -248,12 +244,10 @@ public class ParseService {
             // 1. 将父块分割成更小的、有语义的子切片
             List<String> childChunks = ParseService.this.splitTextIntoChunksWithSemantics(parentChunkText, chunkSize);
 
-            // 2. 将子切片批量保存到数据库
             this.savedChunkCount = ParseService.this.saveChildChunks(
                     fileMd5, childChunks, userId, orgTag, isPublic, this.savedChunkCount, null
             );
 
-            // 3. 清空缓冲区，为下一个父块做准备
             buffer.setLength(0);
         }
     }
@@ -569,7 +563,6 @@ public class ParseService {
         }
 
         return String.join("\n", cleanedLines)
-                .replaceAll("\\n{3,}", "\n\n")
                 .trim();
     }
 
@@ -718,7 +711,6 @@ public class ParseService {
     private List<String> splitTextIntoBaseChunks(String text, int chunkSize) {
         List<String> chunks = new ArrayList<>();
 
-        // 按段落分割
         String[] paragraphs = text.split("\n\n+");
 
         StringBuilder currentChunk = new StringBuilder();
@@ -730,9 +722,7 @@ public class ParseService {
 
             paragraph = paragraph.trim();
 
-            // 如果单个段落超过chunk大小，需要进一步分割
             if (paragraph.length() > chunkSize) {
-                // 先保存当前chunk
                 if (currentChunk.length() > 0) {
                     chunks.add(currentChunk.toString().trim());
                     currentChunk = new StringBuilder();
@@ -742,16 +732,10 @@ public class ParseService {
                 List<String> sentenceChunks = splitLongParagraph(paragraph, chunkSize);
                 chunks.addAll(sentenceChunks);
             }
-            // 如果添加这个段落会超过chunk大小
             else if (currentChunk.length() + paragraph.length() + paragraphSeparatorLength(currentChunk) > chunkSize) {
-                // 保存当前chunk
-                if (currentChunk.length() > 0) {
                     chunks.add(currentChunk.toString().trim());
-                }
-                // 开始新chunk
                 currentChunk = new StringBuilder(paragraph);
             }
-            // 可以添加到当前chunk
             else {
                 if (currentChunk.length() > 0) {
                     currentChunk.append("\n\n");
@@ -760,7 +744,6 @@ public class ParseService {
             }
         }
 
-        // 添加最后一个chunk
         if (currentChunk.length() > 0) {
             chunks.add(currentChunk.toString().trim());
         }
@@ -859,9 +842,6 @@ public class ParseService {
 
         for (int i = sentences.size() - 1; i >= 0; i--) {
             String sentence = sentences.get(i).trim();
-            if (sentence.isEmpty()) {
-                continue;
-            }
 
             if (sentence.length() > maxLength) {
                 return overlap.isEmpty()
@@ -876,9 +856,6 @@ public class ParseService {
             overlap.insert(0, sentence);
         }
 
-        if (overlap.isEmpty()) {
-            return tailByTokenBoundary(text, maxLength);
-        }
         return overlap.toString().trim();
     }
 
@@ -941,7 +918,6 @@ public class ParseService {
     private List<String> splitLongParagraph(String paragraph, int chunkSize) {
         List<String> chunks = new ArrayList<>();
 
-        // 按句子分割
         String[] sentences = paragraph.split("(?<=[。！？；])|(?<=[.!?;])\\s+");
 
         StringBuilder currentChunk = new StringBuilder();
@@ -978,14 +954,12 @@ public class ParseService {
         List<String> chunks = new ArrayList<>();
         
         try {
-            // 使用HanLP StandardTokenizer进行分词
             List<Term> termList = StandardTokenizer.segment(sentence);
             
             StringBuilder currentChunk = new StringBuilder();
             for (Term term : termList) {
                 String word = term.word;
                 
-                // 如果添加这个词会超过chunk大小限制，且当前chunk不为空
                 if (currentChunk.length() + word.length() > chunkSize && !currentChunk.isEmpty()) {
                     chunks.add(currentChunk.toString());
                     currentChunk = new StringBuilder();

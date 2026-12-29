@@ -52,7 +52,9 @@ public class ConversationController {
             List<Map<String, Object>> messages;
 
             if (conversationId != null && !conversationId.isBlank()) {
-                messages = conversationService.getMessagesByConversationId(conversationId);
+                Long userId = Long.parseLong(jwtUtils.extractUserIdFromToken(token.replace("Bearer ", "")));
+                messages = conversationService.getMessagesByConversationId(userId, conversationId,
+                        parseStartDate(start_date), parseEndDate(end_date));
             } else {
                 LocalDateTime startDateTime = parseStartDate(start_date);
                 LocalDateTime endDateTime = parseEndDate(end_date);
@@ -130,7 +132,7 @@ public class ConversationController {
                 }
 
                 if (dateTimeStr.length() == 10) {
-                    return LocalDate.parse(dateTimeStr).plusDays(1).atStartOfDay().minusSeconds(1);
+                    return LocalDate.parse(dateTimeStr).plusDays(1).atStartOfDay().minusNanos(1);
                 }
             } catch (Exception e2) {
                 LogUtils.logBusinessError("PARSE_END_DATETIME", "system", "无法解析结束时间: %s", e2, dateTimeStr);

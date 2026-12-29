@@ -14,8 +14,6 @@ declare namespace Env {
     readonly VITE_BASE_URL: string;
     /** The title of the application */
     readonly VITE_APP_TITLE: string;
-    /** The description of the application */
-    readonly VITE_APP_DESC: string;
     /** The router history mode */
     readonly VITE_ROUTER_HISTORY_MODE?: RouterHistoryMode;
     /** The prefix of the iconify icon */
@@ -112,8 +110,6 @@ declare namespace Env {
     readonly VITE_PROXY_LOG?: CommonType.YesOrNo;
     /** The launch editor */
     readonly VITE_DEVTOOLS_LAUNCH_EDITOR?: import('vite-plugin-vue-devtools').VitePluginVueDevToolsOptions['launchEditor'];
-    /** The timeout of the websocket */
-    readonly VITE_WS_TIMEOUT: number;
   }
 }
 

@@ -9,11 +9,11 @@ import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import io.micrometer.common.util.StringUtils;
 import io.minio.*;
 import io.minio.http.Method;
-import io.minio.GetObjectResponse;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -41,15 +41,15 @@ public class UploadService {
     @Autowired
     private RedisTemplate<String, Object> redisTemplate;
 
-    // 用于与 MinIO 服务器交互
     @Autowired
     private MinioClient minioClient;
 
-    // 用于操作文件上传记录的 Repository
+    @Value("${minio.bucketName:uploads}")
+    private String minioBucketName = "uploads";
+
     @Autowired
     private FileUploadRepository fileUploadRepository;
 
-    // 用于操作分片信息的 Repository
     @Autowired
     private ChunkInfoRepository chunkInfoRepository;
 
@@ -71,7 +71,6 @@ public class UploadService {
      */
     public void uploadChunk(String fileMd5, int chunkIndex, long totalSize, String fileName, 
                            MultipartFile file, String orgTag, boolean isPublic, String userId) throws IOException {
-        // 获取文件类型信息
         String fileType = getFileType(fileName);
         String contentType = file.getContentType();
         
@@ -122,11 +121,11 @@ public class UploadService {
             logger.debug("构建分片存储路径 => fileName: {}, path: {}", fileName, storagePath);
 
             try {
-                logger.info("开始上传分片到MinIO => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}, bucket: uploads, path: {}, size: {}, contentType: {}",
+                logger.info("开始上传分片到MinIO => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}, path: {}, size: {}, contentType: {}",
                           fileMd5, fileName, fileType, chunkIndex, storagePath, file.getSize(), contentType);
 
                 PutObjectArgs putObjectArgs = PutObjectArgs.builder()
-                        .bucket("uploads")
+                        .bucket(minioBucketName)
                         .object(storagePath)
                         .stream(file.getInputStream(), file.getSize(), -1)
                         .contentType(file.getContentType())
@@ -181,7 +180,6 @@ public class UploadService {
         
         String extension = fileName.substring(lastDotIndex + 1).toLowerCase();
         
-        // 根据文件扩展名返回文件类型
         switch (extension) {
             case "pdf":
                 return "PDF文档";
@@ -325,11 +323,10 @@ public class UploadService {
             redisTemplate.delete(redisKey);
             logger.info("文件分片上传标记已删除 => fileMd5: {}, userId: {}", fileMd5, userId);
         } catch (Exception e) {
-            logger.error("删除文件分片上传标记失败 => fileMd5: {}, userId: {}, 错误: {}", fileMd5, userId, e.getMessage(), e);
-            throw new RuntimeException("Failed to delete file mark", e);
+            // Redis 仅记录续传进度，缓存故障不应将已合并或删除的文件退回待上传。
+            logger.warn("删除文件分片上传标记失败: fileMd5={}, userId={}", fileMd5, userId, e);
         }
     }
-
 
     /**
      * 获取已上传的分片列表
@@ -435,7 +432,6 @@ public class UploadService {
      * @return 指定位置是否为1
      */
     private boolean isBitSet(byte[] bitmapData, int bitIndex) {
-        try {
             int byteIndex = bitIndex / 8;
             int bitPosition = 7 - (bitIndex % 8); // Redis bitmap的位顺序是从高位到低位
             
@@ -444,10 +440,6 @@ public class UploadService {
             }
             
             return (bitmapData[byteIndex] & (1 << bitPosition)) != 0;
-        } catch (Exception e) {
-            logger.error("检查bitmap位状态失败 => bitIndex: {}, 错误: {}", bitIndex, e.getMessage(), e);
-            return false;
-        }
     }
 
     /**
@@ -522,7 +514,6 @@ public class UploadService {
         String fileType = getFileType(fileName);
         logger.info("开始合并文件分片 => fileMd5: {}, fileName: {}, fileType: {}, userId: {}", fileMd5, fileName, fileType, userId);
         try {
-            // 查询所有分片信息
             logger.debug("查询分片信息 => fileMd5: {}, fileName: {}", fileMd5, fileName);
             List<ChunkInfo> chunks = chunkInfoRepository.findByFileMd5OrderByChunkIndexAsc(fileMd5);
             logger.info("查询到分片信息 => fileMd5: {}, fileName: {}, fileType: {}, 分片数量: {}", fileMd5, fileName, fileType, chunks.size());
@@ -548,7 +539,7 @@ public class UploadService {
                 try {
                     StatObjectResponse stat = minioClient.statObject(
                         StatObjectArgs.builder()
-                            .bucket("uploads")
+                            .bucket(minioBucketName)
                             .object(path)
                             .build()
                     );
@@ -566,9 +557,8 @@ public class UploadService {
             logger.info("开始合并分片 => fileMd5: {}, fileName: {}, fileType: {}, 合并后路径: {}", fileMd5, fileName, fileType, mergedPath);
             
             try {
-                // 合并分片
                 List<ComposeSource> sources = partPaths.stream()
-                        .map(path -> ComposeSource.builder().bucket("uploads").object(path).build())
+                        .map(path -> ComposeSource.builder().bucket(minioBucketName).object(path).build())
                         .collect(Collectors.toList());
                 
                 logger.debug("构建合并请求 => fileMd5: {}, fileName: {}, targetPath: {}, sourcePaths: {}", 
@@ -576,7 +566,7 @@ public class UploadService {
                 
                 minioClient.composeObject(
                         ComposeObjectArgs.builder()
-                                .bucket("uploads")
+                                .bucket(minioBucketName)
                                 .object(mergedPath)
                                 .sources(sources)
                                 .build()
@@ -586,7 +576,7 @@ public class UploadService {
                 // 检查合并后的文件
                 StatObjectResponse stat = minioClient.statObject(
                     StatObjectArgs.builder()
-                        .bucket("uploads")
+                        .bucket(minioBucketName)
                         .object(mergedPath)
                         .build()
                 );
@@ -598,7 +588,7 @@ public class UploadService {
                     try {
                         minioClient.removeObject(
                                 RemoveObjectArgs.builder()
-                                        .bucket("uploads")
+                                        .bucket(minioBucketName)
                                         .object(path)
                                         .build()
                         );
@@ -612,10 +602,7 @@ public class UploadService {
                 int deletedChunkRows = chunkInfoRepository.deleteByFileMd5(fileMd5);
                 logger.info("分片元数据已清理 => fileMd5: {}, fileName: {}, deletedRows: {}", fileMd5, fileName, deletedChunkRows);
 
-                // 删除 Redis 中的分片状态记录
-                logger.info("删除Redis中的分片状态记录 => fileMd5: {}, fileName: {}, userId: {}", fileMd5, fileName, userId);
                 deleteFileMark(fileMd5, userId);
-                logger.info("分片状态记录已删除 => fileMd5: {}, fileName: {}, userId: {}", fileMd5, fileName, userId);
 
                 // 更新文件状态
                 logger.info("更新文件状态为已完成 => fileMd5: {}, fileName: {}, fileType: {}, userId: {}", fileMd5, fileName, fileType, userId);
@@ -625,16 +612,14 @@ public class UploadService {
                             return new RuntimeException("文件记录不存在: " + fileMd5);
                         });
                 fileUpload.setStatus(FileUpload.STATUS_COMPLETED);
+                fileUpload.setVectorizationStatus(FileUpload.VECTORIZATION_STATUS_PENDING);
                 fileUpload.setMergedAt(LocalDateTime.now());
                 fileUploadRepository.save(fileUpload);
                 logger.info("文件状态已更新为已完成 => fileMd5: {}, fileName: {}, fileType: {}", fileMd5, fileName, fileType);
 
                 // 生成预签名 URL（有效期为 1 小时）
                 logger.info("开始生成预签名URL => fileMd5: {}, fileName: {}, path: {}", fileMd5, fileName, mergedPath);
-                String presignedUrl = generateMergedObjectUrl(fileMd5);
-                logger.info("预签名URL已生成 => fileMd5: {}, fileName: {}, fileType: {}, URL: {}", fileMd5, fileName, fileType, presignedUrl);
-                
-                return presignedUrl;
+                return generateMergedObjectUrl(fileMd5);
             } catch (Exception e) {
                 logger.error("合并文件失败 => fileMd5: {}, fileName: {}, fileType: {}, 错误类型: {}, 错误信息: {}", 
                           fileMd5, fileName, fileType, e.getClass().getName(), e.getMessage(), e);
@@ -650,7 +635,7 @@ public class UploadService {
     public GetObjectResponse getMergedFileStream(String fileMd5) throws Exception {
         return minioClient.getObject(
                 GetObjectArgs.builder()
-                        .bucket("uploads")
+                        .bucket(minioBucketName)
                         .object("merged/" + fileMd5)
                         .build()
         );
@@ -660,7 +645,7 @@ public class UploadService {
         return minioClient.getPresignedObjectUrl(
                 GetPresignedObjectUrlArgs.builder()
                         .method(Method.GET)
-                        .bucket("uploads")
+                        .bucket(minioBucketName)
                         .object("merged/" + fileMd5)
                         .expiry(1, TimeUnit.HOURS)
                         .build()
@@ -675,7 +660,7 @@ public class UploadService {
         try {
             minioClient.statObject(
                     StatObjectArgs.builder()
-                            .bucket("uploads")
+                            .bucket(minioBucketName)
                             .object(storagePath)
                             .build()
             );
@@ -715,8 +700,6 @@ public class UploadService {
 
     /**
      * 转换为公开 URL
-     * @param minioUrl
-     * @return
      */
     public String transToPublicUrl(String minioUrl) {
         if (StringUtils.isBlank(minioUrl) || Objects.equals(minioConfig.getEndpoint(), minioConfig.getPublicUrl())) {

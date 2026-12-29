@@ -41,7 +41,6 @@ export function useFormRules() {
     email: [createRequiredRule($t('form.email.required')), patternRules.email]
   } satisfies Record<string, App.Global.FormRule[]>;
 
-  /** the default required rule */
   const defaultRequiredRule = createRequiredRule($t('form.required'));
 
   function createRequiredRule(message: string): App.Global.FormRule {
@@ -51,7 +50,6 @@ export function useFormRules() {
     };
   }
 
-  /** create a rule for confirming the password */
   function createConfirmPwdRule(pwd: string | Ref<string> | ComputedRef<string>) {
     const confirmPwdRule: App.Global.FormRule[] = [
       { required: true, message: $t('form.confirmPwd.required') },
@@ -70,10 +68,8 @@ export function useFormRules() {
   }
 
   return {
-    patternRules,
     formRules,
     defaultRequiredRule,
-    createRequiredRule,
     createConfirmPwdRule
   };
 }

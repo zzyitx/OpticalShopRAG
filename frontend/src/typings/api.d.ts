@@ -335,11 +335,6 @@ declare namespace Api {
       fileName: string;
     }
 
-    interface UploadState {
-      tasks: UploadTask[];
-      activeUploads: Set<string>; // 当前正在上传的任务ID
-    }
-
     interface Form {
       orgTag: string | null;
       orgTagName: string | null;
@@ -352,9 +347,7 @@ declare namespace Api {
     interface UploadTask {
       id?: number;
       file: File;
-      chunk: Blob | null;
       fileMd5: string;
-      chunkIndex: number;
       totalSize: number;
       fileName: string;
       userId?: string;
@@ -376,8 +369,6 @@ declare namespace Api {
       requestIds?: string[]; // 请求ID，用于取消上传
     }
     type List = Common.PaginatingQueryRecord<UploadTask>;
-
-    type Merge = Pick<UploadTask, 'fileMd5' | 'fileName'>;
 
     interface Progress {
       uploaded: number[];
@@ -414,19 +405,11 @@ declare namespace Api {
       conversationId?: string;
     }
 
-    interface Output {
-      chunk: string;
-    }
-
     interface AgentToolEvent {
       id?: string;
       tool: string;
       status: 'executing' | 'success' | 'failed';
       timestamp?: number;
-    }
-
-    interface Conversation {
-      conversationId: string;
     }
 
     interface Message {
@@ -470,13 +453,6 @@ declare namespace Api {
   }
 
   namespace Document {
-    interface DownloadResponse {
-      fileName: string;
-      downloadUrl: string;
-      fileSize: number;
-      fileMd5?: string;
-    }
-
     interface ReferenceDetailResponse extends Chat.ReferenceEvidence {
       referenceNumber: number;
     }

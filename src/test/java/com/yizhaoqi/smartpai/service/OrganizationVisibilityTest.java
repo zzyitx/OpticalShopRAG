@@ -65,8 +65,9 @@ class OrganizationVisibilityTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void authorizationClearsAllThreeLegacyKeysOnlyAfterCommit(boolean commit) {
+        when(organizations.existsByTagId("TEAM")).thenReturn(true);
         PermissionAdminController controller = new PermissionAdminController(mock(PermissionRepository.class),
-                mock(BusinessRoleRepository.class), mock(RolePermissionRepository.class), roles, overrides, users, permissions, tags);
+                mock(BusinessRoleRepository.class), mock(RolePermissionRepository.class), roles, overrides, users, permissions, tags, userService);
         TransactionSynchronizationManager.initSynchronization();
         try {
             controller.updateUserAuthorization(42L, new PermissionAdminController.UserAuthorizationRequest(

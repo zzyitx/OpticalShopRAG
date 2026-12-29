@@ -16,11 +16,6 @@ import java.util.Optional;
 public interface RechargePackageRepository extends JpaRepository<RechargePackage, Integer> {
 
     /**
-     * 查询所有启用的套餐（未删除）
-     */
-    List<RechargePackage> findAllByEnabledTrueAndDeletedFalseOrderBySortOrderAsc();
-
-    /**
      * 查询面向用户展示的启用套餐，排除内部最小金额基准套餐。
      */
     List<RechargePackage> findAllByEnabledTrueAndDeletedFalseAndPackagePriceGreaterThanOrderBySortOrderAsc(Long price);
@@ -35,8 +30,4 @@ public interface RechargePackageRepository extends JpaRepository<RechargePackage
      */
     Optional<RechargePackage> findByPackagePriceAndEnabledIsTrueAndDeletedFalse(Integer price);
 
-    /**
-     * 根据套餐 ID 查询（确保未删除）
-     */
-    Optional<RechargePackage> findById(Integer id);
 }

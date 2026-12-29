@@ -32,10 +32,8 @@ replay_pid*
 dist
 dist-ssr
 node_modules
-.idea/
 *.iml
 /target
-/.idea
 /.vscode
 
 # Logs
@@ -52,9 +50,6 @@ coverage
 
 # Editor directories and files
 frontend/.vscode/*
-frontend/!.vscode/extensions.json
-frontend/!.vscode/settings.json
-frontend/!.vscode/launch.json
 .idea
 *.suo
 *.ntvs*
@@ -71,8 +66,6 @@ frontend/src/typings/auto-imports.d.ts
 frontend/public/languages
 frontend/public/themes
 src/main/resources/application.yml~
-frontend/paicoding.pem
-frontend/AutoClaw.pem
 *.pem
 src/main/resources/cert
 /.runtime

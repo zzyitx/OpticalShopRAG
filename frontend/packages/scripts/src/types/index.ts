@@ -1,17 +1,10 @@
 import type { ChangelogOption } from '@soybeanjs/changelog';
 
 export interface CliOption {
-  /** The project root directory */
-  cwd: string;
   /**
    * Cleanup dirs
    *
    * Glob pattern syntax {@link https://github.com/isaacs/minimatch}
-   *
-   * @default
-   * ```json
-   * ["** /dist", "** /pnpm-lock.yaml", "** /node_modules", "!node_modules/**"]
-   * ```
    */
   cleanupDirs: string[];
   /**

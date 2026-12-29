@@ -10,11 +10,7 @@ import java.util.Optional;
 @Repository
 public interface ConversationSessionRepository extends JpaRepository<ConversationSession, Long> {
 
-    List<ConversationSession> findByUserIdAndStatusOrderByUpdatedAtDesc(Long userId, ConversationSession.SessionStatus status);
-
     List<ConversationSession> findByUserIdOrderByUpdatedAtDesc(Long userId);
 
-    Optional<ConversationSession> findByConversationId(String conversationId);
-
-    boolean existsByConversationId(String conversationId);
+    Optional<ConversationSession> findByUserIdAndConversationId(Long userId, String conversationId);
 }

@@ -3,8 +3,6 @@ package com.yizhaoqi.smartpai.model;
 import jakarta.persistence.*;
 import lombok.Data;
 
-import java.sql.Blob;
-
 /**
  * 文档向量实体类
  * 用于存储文本分块和相关元数据

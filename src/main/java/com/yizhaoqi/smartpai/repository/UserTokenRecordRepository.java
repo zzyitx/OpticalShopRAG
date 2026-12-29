@@ -22,9 +22,6 @@ import java.util.Optional;
  */
 @Repository
 public interface UserTokenRecordRepository extends JpaRepository<UserTokenRecord, Long> {
-    /**
-     * 查找用户指定日期、指定 Token 类型和变动类型的记录
-     */
     Optional<UserTokenRecord> findByUserIdAndRecordDateAndTokenTypeAndChangeType(
             String userId,
             LocalDate recordDate,
@@ -32,16 +29,12 @@ public interface UserTokenRecordRepository extends JpaRepository<UserTokenRecord
             UserTokenRecord.ChangeType changeType
     );
 
-
-    /**
-     * 获取用户指定 Token 类型的 Token 总数（求和）
-     */
-    @Query("SELECT COALESCE(SUM(r.amount), 0L) FROM UserTokenRecord r WHERE r.userId = :userId AND r.tokenType = :tokenType AND r.changeType = :changeType")
-    long sumAmountByUserIdAndTokenTypeAndChangeType(
-            @Param("userId") String userId,
-            @Param("tokenType") UserTokenRecord.TokenType tokenType,
-            @Param("changeType") UserTokenRecord.ChangeType changeType
-    );
+    // 不做 COALESCE，区分无账本和已耗尽的账号。日常额度检查只做非锁定读。
+    @Query("""
+            select sum(case when r.changeType = INCREASE then r.amount else -r.amount end)
+            from UserTokenRecord r where r.userId = :userId and r.tokenType = :type
+            """)
+    Long balance(@Param("userId") String userId, @Param("type") UserTokenRecord.TokenType type);
 
     /**
      * 一次汇总充值量和跨日消费请求数。没有消费流水时保留 null，以区别于已结算零次。
@@ -50,7 +43,8 @@ public interface UserTokenRecordRepository extends JpaRepository<UserTokenRecord
             select new com.yizhaoqi.smartpai.model.UserTokenIncreaseStat(
                 r.userId, r.tokenType,
                 sum(case when r.changeType = INCREASE then r.amount else 0L end),
-                sum(case when r.changeType = CONSUME then r.requestCount end))
+                sum(case when r.changeType = CONSUME then r.requestCount end),
+                sum(case when r.changeType = INCREASE then r.amount else -r.amount end))
             from UserTokenRecord r
             where r.userId in :userIds
             group by r.userId, r.tokenType
@@ -106,8 +100,5 @@ public interface UserTokenRecordRepository extends JpaRepository<UserTokenRecord
             @Param("minBalance") long minBalance
     );
 
-    /**
-     * 分页查询用户所有 Token 记录
-     */
     Page<UserTokenRecord> findByUserIdOrderByRecordDateDesc(String userId, Pageable pageable);
 }

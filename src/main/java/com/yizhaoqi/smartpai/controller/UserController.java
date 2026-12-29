@@ -53,8 +53,6 @@ public class UserController {
     @Autowired
     private PermissionService permissionService;
 
-    // 用户注册接口
-    // 接收用户请求体中的用户名和密码，并调用用户服务进行注册
     @PostMapping("/register")
     public ResponseEntity<?> register(@RequestBody UserRequest request, HttpServletRequest httpServletRequest) {
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("USER_REGISTER");
@@ -87,8 +85,6 @@ public class UserController {
         }
     }
 
-    // 用户登录接口
-    // 验证用户身份并生成JWT令牌
     @PostMapping("/login")
     public ResponseEntity<?> login(@RequestBody UserRequest request, HttpServletRequest httpServletRequest) {
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("USER_LOGIN");
@@ -103,10 +99,6 @@ public class UserController {
             }
             
             String username = userService.authenticateUser(request.username(), request.password());
-            if (username == null) {
-                LogUtils.logUserOperation(request.username(), "LOGIN", "authentication", "FAILED_INVALID_CREDENTIALS");
-                return ResponseEntity.status(401).body(Map.of("code", 401, "message", "Invalid credentials"));
-            }
             
             String token = jwtUtils.generateToken(username);
             String refreshToken = jwtUtils.generateRefreshToken(username);
@@ -171,7 +163,6 @@ public class UserController {
         return ip != null && !ip.isBlank() && !"unknown".equalsIgnoreCase(ip);
     }
 
-    // 获取当前用户信息
     @GetMapping("/me")
     public ResponseEntity<?> getCurrentUser(@RequestHeader("Authorization") String token) {
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("GET_USER_INFO");
@@ -180,7 +171,6 @@ public class UserController {
             username = jwtUtils.extractUsernameFromToken(token.replace("Bearer ", ""));
             if (username == null || username.isEmpty()) {
                 LogUtils.logUserOperation("anonymous", "GET_USER_INFO", "token_validation", "FAILED_INVALID_TOKEN");
-                monitor.end("获取用户信息失败：无效token");
                 throw new CustomException("Invalid token", HttpStatus.UNAUTHORIZED);
             }
 
@@ -194,7 +184,6 @@ public class UserController {
             displayUserData.put("role", user.getRole());
             displayUserData.put("permissions", permissionService.getEffectivePermissions(user));
             
-            // 添加组织标签信息
             if (user.getOrgTags() != null && !user.getOrgTags().isEmpty()) {
                 List<String> orgTagsList = Arrays.asList(user.getOrgTags().split(","));
                 displayUserData.put("orgTags", orgTagsList);
@@ -202,7 +191,6 @@ public class UserController {
                 displayUserData.put("orgTags", List.of());
             }
             
-            // 添加主组织标签信息
             displayUserData.put("primaryOrg", user.getPrimaryOrg());
             
             displayUserData.put("createdAt", user.getCreatedAt());
@@ -211,7 +199,6 @@ public class UserController {
             LogUtils.logUserOperation(username, "GET_USER_INFO", "user_profile", "SUCCESS");
             monitor.end("获取用户信息成功");
 
-            // 返回响应
             return ResponseEntity.ok(Map.of("code", 200, "message", "Get user detail successful", "data", displayUserData));
         } catch (CustomException e) {
             LogUtils.logBusinessError("GET_USER_INFO", username, "获取用户信息失败: %s", e, e.getMessage());
@@ -224,7 +211,6 @@ public class UserController {
         }
     }
     
-    // 获取用户组织标签信息
     @GetMapping("/org-tags")
     public ResponseEntity<?> getUserOrgTags(@RequestHeader("Authorization") String token) {
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("GET_USER_ORG_TAGS");
@@ -233,7 +219,6 @@ public class UserController {
             username = jwtUtils.extractUsernameFromToken(token.replace("Bearer ", ""));
             if (username == null || username.isEmpty()) {
                 LogUtils.logUserOperation("anonymous", "GET_ORG_TAGS", "token_validation", "FAILED_INVALID_TOKEN");
-                monitor.end("获取组织标签失败：无效token");
                 throw new CustomException("Invalid token", HttpStatus.UNAUTHORIZED);
             }
             
@@ -258,7 +243,6 @@ public class UserController {
         }
     }
     
-    // 设置用户主组织标签
     @PutMapping("/primary-org")
     public ResponseEntity<?> setPrimaryOrg(@RequestHeader("Authorization") String token, @RequestBody PrimaryOrgRequest request) {
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("SET_PRIMARY_ORG");
@@ -267,7 +251,6 @@ public class UserController {
             username = jwtUtils.extractUsernameFromToken(token.replace("Bearer ", ""));
             if (username == null || username.isEmpty()) {
                 LogUtils.logUserOperation("anonymous", "SET_PRIMARY_ORG", "token_validation", "FAILED_INVALID_TOKEN");
-                monitor.end("设置主组织失败：无效token");
                 throw new CustomException("Invalid token", HttpStatus.UNAUTHORIZED);
             }
             
@@ -326,9 +309,7 @@ public class UserController {
         try {
             LogUtils.logBusiness("GET_UPLOAD_ORG_TAGS", userId, "获取用户上传组织标签信息");
             
-            // 获取用户所有组织标签
             List<String> orgTags = Arrays.asList(userService.getUserOrgTags(userId).get("orgTags").toString().split(","));
-            // 获取用户主组织标签
             String primaryOrg = userService.getUserPrimaryOrg(userId);
             
             Map<String, Object> responseData = new HashMap<>();
@@ -353,7 +334,6 @@ public class UserController {
         }
     }
 
-    // 用户登出接口
     @PostMapping("/logout")
     public ResponseEntity<?> logout(@RequestHeader("Authorization") String token) {
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("USER_LOGOUT");
@@ -374,7 +354,6 @@ public class UserController {
                 return ResponseEntity.status(401).body(Map.of("code", 401, "message", "Invalid token"));
             }
 
-            // 使当前token失效
             jwtUtils.invalidateToken(jwtToken);
             
             LogUtils.logUserOperation(username, "LOGOUT", "token_invalidation", "SUCCESS");
@@ -410,7 +389,6 @@ public class UserController {
                 return ResponseEntity.status(401).body(Map.of("code", 401, "message", "Invalid token"));
             }
 
-            // 使用户所有token失效
             jwtUtils.invalidateAllUserTokens(userId);
             
             LogUtils.logUserOperation(username, "LOGOUT_ALL", "all_tokens_invalidation", "SUCCESS");
@@ -438,7 +416,6 @@ public class UserController {
             userId = jwtUtils.extractUserIdFromToken(token.replace("Bearer ", ""));
             if (userId == null || userId.isEmpty()) {
                 LogUtils.logUserOperation("anonymous", "GET_TOKEN_RECORDS", "token_validation", "FAILED_INVALID_TOKEN");
-                monitor.end("查询 Token 记录失败：无效 token");
                 throw new CustomException("Invalid token", HttpStatus.UNAUTHORIZED);
             }
 
@@ -487,10 +464,8 @@ public class UserController {
     }
 }
 
-// 用户请求记录类
 record UserRequest(String username, String password, String inviteCode) {}
 
-// 主组织标签请求记录类
 record PrimaryOrgRequest(String primaryOrg) {}
 
 @Data

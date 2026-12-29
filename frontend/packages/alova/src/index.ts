@@ -43,7 +43,6 @@ export const createAlovaRequest = <
     beforeRequest: onAuthRequired(options.onRequest as any),
     responded: onResponseRefreshToken({
       onSuccess: async (response, method) => {
-        // check if http status is success
         let error: any = null;
         let transformedData: any = null;
         try {

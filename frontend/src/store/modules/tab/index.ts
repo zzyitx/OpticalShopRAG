@@ -1,7 +1,6 @@
 import { computed, ref } from 'vue';
 import { useEventListener } from '@vueuse/core';
 import { defineStore } from 'pinia';
-import type { RouteKey } from '@elegant-router/types';
 import { router } from '@/router';
 import { useRouteStore } from '@/store/modules/route';
 import { useRouterPush } from '@/hooks/common/router';
@@ -11,7 +10,6 @@ import { useThemeStore } from '../theme';
 import {
   extractTabsByAllRoutes,
   filterTabsByIds,
-  findTabByRouteName,
   getAllTabs,
   getDefaultHomeTab,
   getFixedTabIds,
@@ -27,21 +25,16 @@ export const useTabStore = defineStore(SetupStoreId.Tab, () => {
   const themeStore = useThemeStore();
   const { routerPush } = useRouterPush(false);
 
-  /** Tabs */
   const tabs = ref<App.Global.Tab[]>([]);
 
-  /** Get active tab */
   const homeTab = ref<App.Global.Tab>();
 
-  /** Init home tab */
   function initHomeTab() {
     homeTab.value = getDefaultHomeTab(router, routeStore.routeHome);
   }
 
-  /** Get all tabs */
   const allTabs = computed(() => getAllTabs(tabs.value, homeTab.value));
 
-  /** Active tab id */
   const activeTabId = ref<string>('');
 
   /**
@@ -107,23 +100,6 @@ export const useTabStore = defineStore(SetupStoreId.Tab, () => {
     }
   }
 
-  /** remove active tab */
-  async function removeActiveTab() {
-    await removeTab(activeTabId.value);
-  }
-
-  /**
-   * remove tab by route name
-   *
-   * @param routeName route name
-   */
-  async function removeTabByRouteName(routeName: RouteKey) {
-    const tab = findTabByRouteName(routeName, tabs.value);
-    if (!tab) return;
-
-    await removeTab(tab.id);
-  }
-
   /**
    * Clear tabs
    *
@@ -149,25 +125,6 @@ export const useTabStore = defineStore(SetupStoreId.Tab, () => {
 
     await switchRouteByTab(activeTab);
     update();
-  }
-
-  const { routerPushByKey } = useRouterPush();
-  /**
-   * Replace tab
-   *
-   * @param key Route key
-   * @param options Router push options
-   */
-  async function replaceTab(key: RouteKey, options?: App.Global.RouterPushOptions) {
-    const oldTabId = activeTabId.value;
-
-    // push new route
-    await routerPushByKey(key, options);
-
-    // remove old tab (exclude fixed tab)
-    if (!isTabRetain(oldTabId)) {
-      await removeTab(oldTabId);
-    }
   }
 
   /**
@@ -217,38 +174,6 @@ export const useTabStore = defineStore(SetupStoreId.Tab, () => {
   }
 
   /**
-   * Set new label of tab
-   *
-   * @default activeTabId
-   * @param label New tab label
-   * @param tabId Tab id
-   */
-  function setTabLabel(label: string, tabId?: string) {
-    const id = tabId || activeTabId.value;
-
-    const tab = tabs.value.find(item => item.id === id);
-    if (!tab) return;
-
-    tab.oldLabel = tab.label;
-    tab.newLabel = label;
-  }
-
-  /**
-   * Reset tab label
-   *
-   * @default activeTabId
-   * @param tabId Tab id
-   */
-  function resetTabLabel(tabId?: string) {
-    const id = tabId || activeTabId.value;
-
-    const tab = tabs.value.find(item => item.id === id);
-    if (!tab) return;
-
-    tab.newLabel = undefined;
-  }
-
-  /**
    * Is tab retain
    *
    * @param tabId
@@ -261,7 +186,6 @@ export const useTabStore = defineStore(SetupStoreId.Tab, () => {
     return fixedTabIds.includes(tabId);
   }
 
-  /** Update tabs by locale */
   function updateTabsByLocale() {
     tabs.value = updateTabsByI18nKey(tabs.value);
 
@@ -270,7 +194,6 @@ export const useTabStore = defineStore(SetupStoreId.Tab, () => {
     }
   }
 
-  /** Cache tabs */
   function cacheTabs() {
     if (!themeStore.tab.cache) return;
 
@@ -283,22 +206,16 @@ export const useTabStore = defineStore(SetupStoreId.Tab, () => {
   });
 
   return {
-    /** All tabs */
     tabs: allTabs,
     activeTabId,
     initHomeTab,
     initTabStore,
     addTab,
     removeTab,
-    removeActiveTab,
-    removeTabByRouteName,
-    replaceTab,
     clearTabs,
     clearLeftTabs,
     clearRightTabs,
     switchRouteByTab,
-    setTabLabel,
-    resetTabLabel,
     isTabRetain,
     updateTabsByLocale,
     getTabIdByRoute,

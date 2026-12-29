@@ -52,5 +52,3 @@ function handleTo() {
     </div>
   </NScrollbar>
 </template>
-
-<style lang="scss" scoped></style>

@@ -1,13 +1,11 @@
 package com.yizhaoqi.smartpai.utils;
 
 import jakarta.servlet.http.HttpServletRequest;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Optional;
@@ -18,35 +16,19 @@ import java.util.Optional;
  * @author YiHui
  * @date 2026/03/18
  */
-@Slf4j
 public class HttpRequestUtil {
-    /**
-     * readData
-     *
-     * @param request request
-     * @return result
-     */
-    // CHECKSTYLE:OFF:InnerAssignment
+    private static final int MAX_NOTIFICATION_BYTES = 1024 * 1024;
+
+    /** 支付通知按 UTF-8 原文验签，保留换行并限制匿名请求的内存占用。 */
     public static String readReqData(HttpServletRequest request) {
-        BufferedReader reader = null;
-        try {
-            reader = new BufferedReader(new InputStreamReader(request.getInputStream(), StandardCharsets.UTF_8));
-            StringBuilder stringBuilder = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                stringBuilder.append(line);
+        try (var input = request.getInputStream()) {
+            byte[] body = input.readNBytes(MAX_NOTIFICATION_BYTES + 1);
+            if (body.length > MAX_NOTIFICATION_BYTES) {
+                throw new IllegalArgumentException("支付通知内容过大");
             }
-            return stringBuilder.toString();
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        } finally {
-            if (reader != null) {
-                try {
-                    reader.close();
-                } catch (IOException e) {
-                    log.error("请求参数解析异常! {}", request.getRequestURI(), e);
-                }
-            }
+            return new String(body, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -54,10 +36,7 @@ public class HttpRequestUtil {
     public static String getClientIp() {
         // 从上下文中获取 HttpServletRequest
         HttpServletRequest request = ((ServletRequestAttributes) RequestContextHolder.currentRequestAttributes()).getRequest();
-        if (request != null) {
-            return resolveClientIp(request);
-        }
-        return "";
+        return resolveClientIp(request);
     }
 
     public static String resolveClientIp(HttpServletRequest request) {

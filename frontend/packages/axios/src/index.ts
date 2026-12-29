@@ -26,40 +26,44 @@ function createCommonRequest<ResponseData = any>(
 
   const abortControllerMap = new Map<string, AbortController>();
 
-  // config axios retry
   const retryOptions = createRetryOptions(axiosConf);
   axiosRetry(instance, retryOptions);
 
   instance.interceptors.request.use(conf => {
     const config: InternalAxiosRequestConfig = { ...conf };
 
-    // set request id
     let requestId = config.headers.get(REQUEST_ID_KEY) as string;
     if (!requestId) {
-      const requestId = nanoid();
+      requestId = nanoid();
       config.headers.set(REQUEST_ID_KEY, requestId);
     }
 
-    // config abort controller
     if (!config.signal) {
       const abortController = new AbortController();
       config.signal = abortController.signal;
       abortControllerMap.set(requestId, abortController);
     }
 
-    // handle config by hook
     const handledConfig = opts.onRequest?.(config) || config;
 
     return handledConfig;
   });
 
+  function releaseRequest(config?: InternalAxiosRequestConfig) {
+    const id = config?.headers.get(REQUEST_ID_KEY);
+    // 旧请求和同编号新请求可能同时在途，只有当前登记的 signal 能释放对应的取消句柄。
+    if (typeof id === 'string' && config?.signal && abortControllerMap.get(id)?.signal === config.signal) {
+      abortControllerMap.delete(id);
+    }
+  }
+
   instance.interceptors.response.use(
     async response => {
+      releaseRequest(response.config);
       // 检查响应头中的新token（无感知刷新机制）
       const newToken = response.headers['new-token'];
       if (newToken) {
-        // 调用更新token的回调函数（如果提供了的话）
-        await opts.onTokenRefresh?.(newToken);
+        await opts.onTokenRefresh?.(newToken, response.config);
       }
 
       const responseType: ResponseType = (response.config?.responseType as ResponseType) || 'json';
@@ -86,6 +90,7 @@ function createCommonRequest<ResponseData = any>(
       return Promise.reject(backendError);
     },
     async (error: AxiosError<ResponseData>) => {
+      releaseRequest(error.config);
       await opts.onError(error);
 
       return Promise.reject(error);

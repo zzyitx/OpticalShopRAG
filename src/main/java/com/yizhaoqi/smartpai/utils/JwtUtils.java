@@ -51,26 +51,21 @@ public class JwtUtils {
     public String generateToken(String username) {
         SecretKey key = getSigningKey(); // 解析密钥
         
-        // 获取用户信息
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new RuntimeException("User not found"));
         
-        // 生成唯一的tokenId
         String tokenId = generateTokenId();
         long expireTime = System.currentTimeMillis() + EXPIRATION_TIME;
         
-        // 创建token内容
         Map<String, Object> claims = new HashMap<>();
         claims.put("tokenId", tokenId); // 添加tokenId用于Redis缓存
         claims.put("role", user.getRole().name());
         claims.put("userId", user.getId().toString()); // 添加用户ID到JWT
         
-        // 添加组织标签信息
         if (user.getOrgTags() != null && !user.getOrgTags().isEmpty()) {
             claims.put("orgTags", user.getOrgTags());
         }
         
-        // 添加主组织标签信息
         if (user.getPrimaryOrg() != null && !user.getPrimaryOrg().isEmpty()) {
             claims.put("primaryOrg", user.getPrimaryOrg());
         }
@@ -125,9 +120,6 @@ public class JwtUtils {
         return false;
     }
 
-    /**
-     * 从 JWT Token 中提取用户名
-     */
     public String extractUsernameFromToken(String token) {
         try {
             Claims claims = extractClaimsIgnoreExpiration(token);
@@ -138,9 +130,6 @@ public class JwtUtils {
         }
     }
     
-    /**
-     * 从 JWT Token 中提取用户ID
-     */
     public String extractUserIdFromToken(String token) {
         try {
             Claims claims = extractClaimsIgnoreExpiration(token);
@@ -151,9 +140,6 @@ public class JwtUtils {
         }
     }
     
-    /**
-     * 从 JWT Token 中提取用户角色
-     */
     public String extractRoleFromToken(String token) {
         try {
             Claims claims = extractClaimsIgnoreExpiration(token);
@@ -164,9 +150,6 @@ public class JwtUtils {
         }
     }
     
-    /**
-     * 从 JWT Token 中提取组织标签
-     */
     public String extractOrgTagsFromToken(String token) {
         try {
             Claims claims = extractClaimsIgnoreExpiration(token);
@@ -177,9 +160,6 @@ public class JwtUtils {
         }
     }
     
-    /**
-     * 从 JWT Token 中提取主组织标签
-     */
     public String extractPrimaryOrgFromToken(String token) {
         try {
             Claims claims = extractClaimsIgnoreExpiration(token);
@@ -302,11 +282,9 @@ public class JwtUtils {
     public String generateRefreshToken(String username) {
         SecretKey key = getSigningKey();
         
-        // 获取用户信息
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new RuntimeException("User not found"));
         
-        // 生成唯一的refreshTokenId
         String refreshTokenId = generateTokenId();
         long expireTime = System.currentTimeMillis() + REFRESH_TOKEN_EXPIRATION_TIME;
         
@@ -335,7 +313,6 @@ public class JwtUtils {
      */
     public boolean validateRefreshToken(String refreshToken) {
         try {
-            // 首先从JWT中提取refreshTokenId
             String refreshTokenId = extractRefreshTokenIdFromToken(refreshToken);
             if (refreshTokenId == null) {
                 logger.warn("Refresh token does not contain refreshTokenId");
@@ -374,9 +351,6 @@ public class JwtUtils {
         return false;
     }
     
-    /**
-     * 从 JWT Token 中提取refreshTokenId
-     */
     public String extractRefreshTokenIdFromToken(String refreshToken) {
         try {
             Claims claims = extractClaimsIgnoreExpiration(refreshToken);
@@ -387,16 +361,10 @@ public class JwtUtils {
         }
     }
     
-    /**
-     * 生成唯一的tokenId
-     */
     private String generateTokenId() {
         return UUID.randomUUID().toString().replace("-", "");
     }
     
-    /**
-     * 从 JWT Token 中提取tokenId
-     */
     public String extractTokenIdFromToken(String token) {
         try {
             Claims claims = extractClaimsIgnoreExpiration(token);

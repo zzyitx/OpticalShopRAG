@@ -62,7 +62,6 @@ export function createRouteGuard(router: Router) {
       return;
     }
 
-    // switch route normally
     handleRouteSwitch(to, from, next);
   });
 }
@@ -78,7 +77,6 @@ async function initRoute(to: RouteLocationNormalized): Promise<RouteLocationRaw 
   const notFoundRoute: RouteKey = 'not-found';
   const isNotFoundRoute = to.name === notFoundRoute;
 
-  // if the constant route is not initialized, then initialize the constant route
   if (!routeStore.isInitConstantRoute) {
     await routeStore.initConstantRoute();
 
@@ -100,8 +98,6 @@ async function initRoute(to: RouteLocationNormalized): Promise<RouteLocationRaw 
   if (!isLogin) {
     // if the user is not logged in and the route is a constant route but not the "not-found" route, then it is allowed to access.
     if (to.meta.constant && !isNotFoundRoute) {
-      routeStore.onRouteSwitchWhenNotLoggedIn();
-
       return null;
     }
 
@@ -118,7 +114,6 @@ async function initRoute(to: RouteLocationNormalized): Promise<RouteLocationRaw 
   }
 
   if (!routeStore.isInitAuthRoute) {
-    // initialize the auth route
     await routeStore.initAuthRoute();
 
     // the route is captured by the "not-found" route because the auth route is not initialized
@@ -140,7 +135,6 @@ async function initRoute(to: RouteLocationNormalized): Promise<RouteLocationRaw 
 
   routeStore.onRouteSwitchWhenLoggedIn();
 
-  // the auth route is initialized
   // it is not the "not-found" route, then it is allowed to access
   if (!isNotFoundRoute) {
     return null;
@@ -162,7 +156,6 @@ async function initRoute(to: RouteLocationNormalized): Promise<RouteLocationRaw 
 }
 
 function handleRouteSwitch(to: RouteLocationNormalized, from: RouteLocationNormalized, next: NavigationGuardNext) {
-  // route with href
   if (to.meta.href) {
     window.open(to.meta.href, '_blank');
 

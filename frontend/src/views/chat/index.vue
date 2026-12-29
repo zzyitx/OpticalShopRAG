@@ -36,5 +36,3 @@ const sidebarCollapsed = ref(false);
     </div>
   </div>
 </template>
-
-<style scoped></style>

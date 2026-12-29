@@ -34,5 +34,3 @@ const columns = defineModel<NaiveUI.TableColumnCheck[]>('columns', {
     </VueDraggable>
   </NPopover>
 </template>
-
-<style scoped></style>

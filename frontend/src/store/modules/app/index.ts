@@ -22,11 +22,7 @@ export const useAppStore = defineStore(SetupStoreId.App, () => {
   const { bool: fullContent, toggle: toggleFullContent } = useBoolean();
   const { bool: contentXScrollable, setBool: setContentXScrollable } = useBoolean();
   const { bool: siderCollapse, setBool: setSiderCollapse, toggle: toggleSiderCollapse } = useBoolean();
-  const {
-    bool: mixSiderFixed,
-    setBool: setMixSiderFixed,
-    toggle: toggleMixSiderFixed
-  } = useBoolean(localStg.get('mixSiderFixed') === 'Y');
+  const { bool: mixSiderFixed, toggle: toggleMixSiderFixed } = useBoolean(localStg.get('mixSiderFixed') === 'Y');
 
   /** Is mobile layout */
   const isMobile = breakpoints.smaller('sm');
@@ -84,7 +80,6 @@ export const useAppStore = defineStore(SetupStoreId.App, () => {
     setDayjsLocale(locale.value);
   }
 
-  // watch store
   scope.run(() => {
     // watch isMobile, if is mobile, collapse sider
     watch(
@@ -116,18 +111,13 @@ export const useAppStore = defineStore(SetupStoreId.App, () => {
       { immediate: true }
     );
 
-    // watch locale
     watch(locale, () => {
-      // update document title by locale
       updateDocumentTitleByLocale();
 
-      // update global menus by locale
       routeStore.updateGlobalMenusByLocale();
 
-      // update tabs by locale
       tabStore.updateTabsByLocale();
 
-      // set dayjs locale
       setDayjsLocale(locale.value);
     });
   });
@@ -137,12 +127,10 @@ export const useAppStore = defineStore(SetupStoreId.App, () => {
     localStg.set('mixSiderFixed', mixSiderFixed.value ? 'Y' : 'N');
   });
 
-  /** On scope dispose */
   onScopeDispose(() => {
     scope.stop();
   });
 
-  // init
   init();
 
   return {
@@ -160,10 +148,8 @@ export const useAppStore = defineStore(SetupStoreId.App, () => {
     contentXScrollable,
     setContentXScrollable,
     siderCollapse,
-    setSiderCollapse,
     toggleSiderCollapse,
     mixSiderFixed,
-    setMixSiderFixed,
     toggleMixSiderFixed
   };
 });

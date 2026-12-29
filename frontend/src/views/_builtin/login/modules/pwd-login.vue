@@ -27,7 +27,7 @@ const rememberedLogin = localStg.get('rememberedLogin');
 
 const model: FormModel = reactive({
   userName: rememberedLogin?.userName || '',
-  password: rememberedLogin?.password || '',
+  password: '',
   rememberMe: Boolean(rememberedLogin)
 });
 
@@ -41,25 +41,19 @@ const rules = computed<Record<keyof FormRuleModel, App.Global.FormRule[]>>(() =>
   };
 });
 
+watch(
+  () => model.rememberMe,
+  remember => {
+    if (!remember) localStg.remove('rememberedLogin');
+  }
+);
+
 async function handleSubmit() {
   await validate();
-
-  const success = await authStore.login(model.userName, model.password);
-
-  if (!success) {
-    return;
-  }
-
-  if (model.rememberMe) {
-    localStg.set('rememberedLogin', {
-      userName: model.userName,
-      password: model.password
-    });
-  } else {
-    localStg.remove('rememberedLogin');
-  }
+  const { userName, password } = model;
+  const success = await authStore.login(userName, password);
+  if (success && model.rememberMe) localStg.set('rememberedLogin', { userName });
 }
-
 </script>
 
 <template>
@@ -105,5 +99,3 @@ async function handleSubmit() {
     </div>
   </NForm>
 </template>
-
-<style scoped></style>

@@ -27,7 +27,6 @@ public class RateLimitConfigService {
     public RateLimitConfigService(RateLimitProperties properties, RateLimitConfigRepository rateLimitConfigRepository) {
         this.properties = properties;
         this.rateLimitConfigRepository = rateLimitConfigRepository;
-        this.currentSettings = buildDefaultSettings();
     }
 
     @PostConstruct

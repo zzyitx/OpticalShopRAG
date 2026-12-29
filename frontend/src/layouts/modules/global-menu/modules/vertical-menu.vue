@@ -65,5 +65,3 @@ watch(
     </SimpleScrollbar>
   </Teleport>
 </template>
-
-<style scoped></style>

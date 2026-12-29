@@ -4,7 +4,6 @@
 load_env() {
     local ENV_FILE=".env"
 
-    # 如果指定了环境文件路径，使用指定的；否则使用默认的 .env
     if [ -n "$1" ]; then
         ENV_FILE="$1"
     fi
@@ -16,10 +15,7 @@ load_env() {
 
     echo "正在加载环境变量：$ENV_FILE"
 
-    # 读取 .env 文件并导出环境变量
-    # 跳过注释行和空行
     while IFS= read -r line || [ -n "$line" ]; do
-        # 跳过注释和空行
         if [[ "$line" =~ ^[[:space:]]*# ]] || [[ -z "${line// }" ]]; then
             continue
         fi
@@ -27,7 +23,6 @@ load_env() {
         # 移除可能的 Windows 换行符
         line=$(echo "$line" | tr -d '\r')
 
-        # 提取变量名和值
         if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
             var_name="${BASH_REMATCH[1]}"
             var_value="${BASH_REMATCH[2]}"
@@ -38,7 +33,6 @@ load_env() {
             var_value="${var_value%\'}"
             var_value="${var_value#\'}"
 
-            # 导出环境变量
             export "$var_name=$var_value"
             echo "  ✓ $var_name"
         fi
@@ -80,7 +74,6 @@ function restart() {
         cat pid.log | xargs -I {} kill {} 2>/dev/null || true
         sleep 2
     fi
-    # 重新启动
     run
 }
 
@@ -215,12 +208,10 @@ done
 
 COMMAND=$1
 
-# 加载环境变量（除了 help 和 stop 命令）
 if [[ "$COMMAND" != "stop" && "$COMMAND" != "status" && "$COMMAND" != "logs" && "$COMMAND" != "-h" && "$COMMAND" != "--help" ]]; then
     load_env "$ENV_FILE"
 fi
 
-# 执行命令
 case $COMMAND in
     start)
         start

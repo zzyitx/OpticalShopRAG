@@ -11,7 +11,6 @@
             --primary-hover: #45a049;
             --error-color: #dc3545;
             --success-color: #28a745;
-            --warning-color: #ffc107;
             --bg-color: #f4f7fa;
             --text-color: #333;
             --border-color: #ddd;
@@ -195,21 +194,6 @@
             color: #333;
         }
 
-        .loading {
-            display: inline-block;
-            width: 20px;
-            height: 20px;
-            border: 3px solid #f3f3f3;
-            border-top: 3px solid var(--primary-color);
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin-left: 10px;
-        }
-
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
 
         .status-indicator {
             display: inline-block;
@@ -341,7 +325,6 @@
         </div>
 
         <div class="main-content">
-            <!-- 用户认证部分 -->
             <div id="auth" class="section active">
                 <h2>用户认证</h2>
                 <div class="form-group">
@@ -358,7 +341,6 @@
                 <div id="auth-response" class="response"></div>
             </div>
 
-            <!-- 智能对话部分 -->
             <div id="chat" class="section">
                 <h2>智能对话</h2>
                 <div class="chat-container">
@@ -370,7 +352,6 @@
                 </div>
             </div>
 
-            <!-- 混合检索部分 -->
             <div id="search" class="section">
                 <h2>混合检索</h2>
                 <div class="form-group">
@@ -390,7 +371,6 @@
                 </div>
             </div>
 
-            <!-- 文件管理部分 -->
             <div id="file" class="section">
                 <h2>文件管理</h2>
                 <div class="form-group">
@@ -422,7 +402,6 @@
                 </div>
             </div>
 
-            <!-- 对话历史部分 -->
             <div id="history" class="section">
                 <h2>对话历史</h2>
                 <div class="form-group">
@@ -437,7 +416,6 @@
                 <div id="history-response" class="response"></div>
             </div>
 
-            <!-- 管理功能部分 -->
             <div id="admin" class="section">
                 <h2>管理功能</h2>
                 
@@ -584,7 +562,6 @@
                         currentAssistantMessage = '';
                     } else if (response.error) {
                         appendMessage('assistant', '错误: ' + response.error);
-                        currentAssistantMessage = '';
                     } else {
                         let message = response.message || response;
                         if (typeof message === 'string') {
@@ -597,7 +574,6 @@
                 } catch (error) {
                     console.error('消息处理错误:', error);
                     appendMessage('assistant', '消息处理出错，请重试');
-                    currentAssistantMessage = '';
                 }
             };
         }
@@ -635,7 +611,6 @@
                 appendMessage('user', message);
                 ws.send(message);
                 input.value = '';
-                currentAssistantMessage = '';
             } catch (error) {
                 console.error('发送消息失败:', error);
                 showResponse('chat-response', '发送消息失败，请重试', false);
@@ -869,7 +844,6 @@
                         fileName: file.name,
                         totalSize: file.size,
                         chunkIndex,
-                        totalChunks,
                         orgTag,
                         isPublic
                     });
@@ -899,9 +873,6 @@
                 formData.append('chunkIndex', metadata.chunkIndex.toString());
                 formData.append('totalSize', metadata.totalSize.toString());
                 formData.append('fileName', metadata.fileName);
-                if (metadata.totalChunks) {
-                    formData.append('totalChunks', metadata.totalChunks.toString());
-                }
                 if (metadata.orgTag) {
                     formData.append('orgTag', metadata.orgTag);
                 }

@@ -149,9 +149,6 @@ class StoreInventoryStockRepositoryTest {
         stock.setCurrentQuantity(quantity);
         stock.setAvailableQuantity(quantity);
         stock.setSafeStock(0);
-        stock.setStatus(quantity == 0
-                ? StoreInventoryStock.StockStatus.OUT_OF_STOCK
-                : StoreInventoryStock.StockStatus.NORMAL);
         return stock;
     }
 

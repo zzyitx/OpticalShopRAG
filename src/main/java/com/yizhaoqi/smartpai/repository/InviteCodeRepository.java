@@ -19,5 +19,10 @@ public interface InviteCodeRepository extends JpaRepository<InviteCode, Long> {
     @Query("select i from InviteCode i where i.code = :code")
     Optional<InviteCode> findByCodeForUpdate(@Param("code") String code);
 
+    // 编辑与兑换必须竞争同一条记录，避免管理端用旧的已用次数覆盖刚完成的注册。
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select i from InviteCode i where i.id = :id")
+    Optional<InviteCode> findByIdForUpdate(@Param("id") Long id);
+
     Page<InviteCode> findByEnabled(Boolean enabled, Pageable pageable);
 }

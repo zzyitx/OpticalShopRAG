@@ -12,9 +12,7 @@ interface Props {
   class?: string;
   /** Iconify icon name */
   icon?: string;
-  /** Tooltip content */
   tooltipContent?: string;
-  /** Tooltip placement */
   tooltipPlacement?: PopoverPlacement;
   zIndex?: number;
 }
@@ -44,5 +42,3 @@ const DEFAULT_CLASS = 'h-[36px] text-icon';
     {{ tooltipContent }}
   </NTooltip>
 </template>
-
-<style scoped></style>

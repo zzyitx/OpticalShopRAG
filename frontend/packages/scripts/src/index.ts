@@ -25,7 +25,7 @@ interface CommandArg {
    *
    * Multiple values use "," to separate them
    */
-  cleanupDir?: string;
+  cleanupDir?: string | string[];
   /**
    * display lang of cli
    *
@@ -57,8 +57,19 @@ export async function setupCli() {
   const commands: CommandWithAction<CommandArg> = {
     cleanup: {
       desc: 'delete dirs: node_modules, dist, etc.',
-      action: async () => {
-        await cleanup(cliOptions.cleanupDirs);
+      action: async args => {
+        const dirs = args?.cleanupDir;
+        if (dirs === undefined) {
+          await cleanup(cliOptions.cleanupDirs);
+          return;
+        }
+
+        // 显式参数只允许清理指定目标。空值不能回退到包含依赖和锁文件的默认列表。
+        const targets = [dirs].flat().flatMap(value => value.split(',').map(dir => dir.trim()));
+        if (targets.some(dir => !dir || dir === '.' || dir === '..')) {
+          throw new Error('请指定有效的清理目录');
+        }
+        await cleanup(targets);
       }
     },
     'update-pkg': {

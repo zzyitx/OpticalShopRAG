@@ -233,5 +233,3 @@ function handleClickMask() {
     </div>
   </div>
 </template>
-
-<style scoped></style>

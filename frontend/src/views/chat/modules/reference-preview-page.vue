@@ -22,7 +22,6 @@ const retrievalQuery = ref('');
 const evidenceSnippet = ref('');
 const matchedChunkText = ref('');
 const score = ref<number | null>(null);
-const chunkId = ref<number | null>(null);
 const referenceNumber = ref<number | undefined>(undefined);
 const sessionId = ref('');
 const previewKey = computed(() => String(route.query.previewKey || ''));
@@ -69,7 +68,6 @@ function syncFromStorage() {
     evidenceSnippet.value = payload.evidenceSnippet || evidenceSnippet.value;
     matchedChunkText.value = payload.matchedChunkText || matchedChunkText.value;
     score.value = payload.score ?? score.value;
-    chunkId.value = payload.chunkId ?? chunkId.value;
     sessionId.value = payload.sessionId || sessionId.value;
     referenceNumber.value = payload.referenceNumber || referenceNumber.value;
     return true;
@@ -147,7 +145,6 @@ async function loadReferenceDetail() {
     evidenceSnippet.value = data.evidenceSnippet || '';
     matchedChunkText.value = data.matchedChunkText || '';
     score.value = data.score ?? null;
-    chunkId.value = data.chunkId ?? null;
   } catch (error: any) {
     loadError.value = error?.message || '引用详情加载失败';
   } finally {
@@ -199,7 +196,6 @@ watch(
         :evidence-snippet="evidenceSnippet"
         :matched-chunk-text="matchedChunkText"
         :score="score"
-        :chunk-id="chunkId"
         :visible="true"
         @close="handleBack"
       />

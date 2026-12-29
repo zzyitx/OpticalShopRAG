@@ -4,12 +4,7 @@ export function fetchGetInviteCodeList(params: Api.InviteCode.SearchParams) {
   return request<Api.InviteCode.ListPayload>({ url: '/admin/invite-codes', params });
 }
 
-export function fetchCreateInviteCode(data: {
-  code?: string;
-  maxUses: number;
-  count?: number;
-  expiresAt?: string | null;
-}) {
+export function fetchCreateInviteCode(data: { code?: string; maxUses: number; count?: number }) {
   return request({
     url: '/admin/invite-codes',
     method: 'post',
@@ -36,7 +31,6 @@ export function fetchUpdateInviteCode(
   data: {
     code: string;
     maxUses: number;
-    expiresAt?: string | null;
   }
 ) {
   return request({

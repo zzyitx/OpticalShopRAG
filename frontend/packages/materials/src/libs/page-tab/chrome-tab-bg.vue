@@ -13,9 +13,6 @@ defineOptions({
       <symbol id="geometry-right" viewBox="0 0 214 36">
         <use xlink:href="#geometry-left" />
       </symbol>
-      <clipPath>
-        <rect width="100%" height="100%" x="0" />
-      </clipPath>
     </defs>
     <svg width="51%" height="100%">
       <use xlink:href="#geometry-left" width="214" height="36" fill="currentColor" />
@@ -27,5 +24,3 @@ defineOptions({
     </g>
   </svg>
 </template>
-
-<style scoped></style>

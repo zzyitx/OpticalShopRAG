@@ -11,7 +11,6 @@ defineOptions({
 });
 
 interface Props {
-  /** Show padding for content */
   showPadding?: boolean;
 }
 
@@ -54,5 +53,3 @@ function resetScroll() {
     </Transition>
   </RouterView>
 </template>
-
-<style></style>

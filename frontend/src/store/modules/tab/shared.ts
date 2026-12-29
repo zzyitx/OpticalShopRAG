@@ -64,7 +64,6 @@ export function getTabByRoute(route: App.Global.TabRoute) {
 
   const { title, i18nKey, fixedIndexInTab } = meta;
 
-  // Get icon and localIcon from getRouteIcons function
   const { icon, localIcon } = getRouteIcons(route);
 
   const label = i18nKey ? $t(i18nKey) : title;
@@ -91,15 +90,11 @@ export function getTabByRoute(route: App.Global.TabRoute) {
  * @param route
  */
 export function getRouteIcons(route: App.Global.TabRoute) {
-  // Set default value for icon at the beginning
   let icon: string = route?.meta?.icon || import.meta.env.VITE_MENU_ICON;
   let localIcon: string | undefined = route?.meta?.localIcon;
 
-  // Route.matched only appears when there are multiple matches,so check if route.matched exists
   if (route.matched) {
-    // Find the meta of the current route from matched
     const currentRoute = route.matched.find(r => r.name === route.name);
-    // If icon exists in currentRoute.meta, it will overwrite the default value
     icon = currentRoute?.meta?.icon || icon;
     localIcon = currentRoute?.meta?.localIcon;
   }
@@ -137,21 +132,10 @@ export function getDefaultHomeTab(router: Router, homeRouteName: LastLevelRouteK
 /**
  * Is tab in tabs
  *
- * @param tab
  * @param tabs
  */
 export function isTabInTabs(tabId: string, tabs: App.Global.Tab[]) {
   return tabs.some(tab => tab.id === tabId);
-}
-
-/**
- * Filter tabs by id
- *
- * @param tabId
- * @param tabs
- */
-export function filterTabsById(tabId: string, tabs: App.Global.Tab[]) {
-  return tabs.filter(tab => tab.id !== tabId);
 }
 
 /**

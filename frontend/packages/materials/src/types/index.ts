@@ -145,8 +145,6 @@ export type LayoutMode = 'horizontal' | 'vertical';
  *
  * - Wrapper: the layout component's wrapper element has a scrollbar
  * - Content: the layout component's content element has a scrollbar
- *
- * @default 'wrapper'
  */
 export type LayoutScrollMode = 'wrapper' | 'content';
 
@@ -175,17 +173,6 @@ export interface AdminLayoutProps
    * The id of the scroll element of the layout
    *
    * It can be used to get the corresponding Dom and scroll it
-   *
-   * @example
-   *   use the default id by import
-   *   ```ts
-   *   import { adminLayoutScrollElId } from '@sa/vue-materials';
-   *   ```
-   *
-   * @default
-   * ```ts
-   * const adminLayoutScrollElId = '__ADMIN_LAYOUT_SCROLL_EL_ID__'
-   * ```
    */
   scrollElId?: string;
   /** The class of the scroll element */

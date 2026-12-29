@@ -55,8 +55,9 @@ export interface RequestOption<ResponseData = any> {
    * This enables seamless token refresh without user intervention
    *
    * @param newToken The new token from response header
+   * @param config Original request, used to check which session may accept a renewal
    */
-  onTokenRefresh?: (newToken: string) => void | Promise<void>;
+  onTokenRefresh?: (newToken: string, config: InternalAxiosRequestConfig) => void | Promise<void>;
 }
 
 interface ResponseMap {

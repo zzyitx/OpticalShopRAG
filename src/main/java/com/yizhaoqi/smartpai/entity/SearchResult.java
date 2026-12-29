@@ -17,25 +17,8 @@ public class SearchResult {
     private String retrievalMode; // 召回方式
     private String matchedChunkText; // 命中的 chunk 原文
 
-    public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score) {
-        this(fileMd5, chunkId, textContent, score, null, null, false, null, null, null, null, null);
-    }
-
     public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score, String fileName) {
         this(fileMd5, chunkId, textContent, score, null, null, false, fileName, null, null, null, null);
-    }
-
-    public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score, String userId, String orgTag, boolean isPublic) {
-        this(fileMd5, chunkId, textContent, score, userId, orgTag, isPublic, null, null, null, null, null);
-    }
-
-    public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score, String userId, String orgTag, boolean isPublic, String fileName) {
-        this(fileMd5, chunkId, textContent, score, userId, orgTag, isPublic, fileName, null, null, null, null);
-    }
-
-    public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score, String userId, String orgTag,
-                        boolean isPublic, String fileName, Integer pageNumber, String anchorText) {
-        this(fileMd5, chunkId, textContent, score, userId, orgTag, isPublic, fileName, pageNumber, anchorText, null, textContent);
     }
 
     public SearchResult(String fileMd5, Integer chunkId, String textContent, Double score, String userId, String orgTag,

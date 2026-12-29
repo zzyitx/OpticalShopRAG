@@ -19,6 +19,8 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
   const { loading: loginLoading, startLoading, endLoading } = useLoading();
 
   const token = ref(getToken());
+  // 登录和退出划分不同会话。当前账号在同一会话内正常续签时，已发出的资料请求仍然有效。
+  const sessionVersion = ref(0);
   const defaultUserInfo: Api.Auth.UserInfo = {
     id: 0,
     username: '',
@@ -48,17 +50,22 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
 
   /** Reset auth store */
   async function resetStore() {
+    sessionVersion.value += 1;
+    const session = sessionVersion.value;
+    endLoading();
     recordUserId();
 
     clearAuthStorage();
     token.value = '';
     Object.assign(userInfo, defaultUserInfo);
     useChatStore().handleAuthReset();
+    useKnowledgeBaseStore().resetUploads();
 
     if (!route.meta.constant) {
       await toLogin();
     }
 
+    if (session !== sessionVersion.value) return;
     tabStore.cacheTabs();
     routeStore.resetStore();
   }
@@ -106,81 +113,55 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
    * @param [redirect=true] Whether to redirect after login. Default is `true`
    */
   async function login(userName: string, password: string, redirect = true) {
+    sessionVersion.value += 1;
+    const session = sessionVersion.value;
     startLoading();
-
-    const { data: loginToken, error } = await fetchLogin(userName, password);
-
-    if (!error) {
-      const pass = await loginByToken(loginToken);
-
-      if (pass) {
-        // Check if the tab needs to be cleared
-        const isClear = checkTabClear();
-        let needRedirect = redirect;
-
-        if (isClear) {
-          // If the tab needs to be cleared,it means we don't need to redirect.
-          needRedirect = false;
-        }
-        await redirectFromLogin(needRedirect);
-
-        window.$notification?.success({
-          title: $t('page.login.common.loginSuccess'),
-          content: $t('page.login.common.welcomeBack', { userName: userInfo.username }),
-          duration: 4500
-        });
-
-        endLoading();
-        return true;
+    try {
+      const { data, error } = await fetchLogin(userName, password);
+      if (session !== sessionVersion.value) return false;
+      if (error || !data?.token) {
+        await resetStore();
+        return false;
       }
-    } else {
-      resetStore();
-    }
 
-    endLoading();
-    return false;
-  }
-
-  async function loginByToken(loginToken: Api.Auth.LoginToken) {
-    // 1. stored in the localStorage, the later requests need it in headers
-    localStg.set('token', loginToken.token);
-    localStg.set('refreshToken', loginToken.refreshToken);
-
-    // 2. get user info
-    const pass = await getUserInfo();
-
-    if (pass) {
-      token.value = loginToken.token;
-
+      // 首次资料查询使用登录返回的令牌。若此时收到续签头，后续 HTTP 和 WebSocket 都使用新令牌。
+      localStg.set('token', data.token);
+      localStg.set('refreshToken', data.refreshToken);
+      const pass = await getUserInfo(session);
+      if (session !== sessionVersion.value) return false;
+      if (!pass) {
+        await resetStore();
+        return false;
+      }
+      token.value = getToken();
+      const clearedTabs = checkTabClear();
+      await redirectFromLogin(redirect && !clearedTabs);
+      if (session !== sessionVersion.value) return false;
+      window.$notification?.success({
+        title: $t('page.login.common.loginSuccess'),
+        content: $t('page.login.common.welcomeBack', { userName: userInfo.username }),
+        duration: 4500
+      });
       return true;
+    } finally {
+      if (session === sessionVersion.value) endLoading();
     }
-
-    return false;
   }
 
-  async function getUserInfo() {
+  async function getUserInfo(session: number) {
     const { data: info, error } = await fetchGetUserInfo();
-
-    if (!error) {
-      // update store
-      Object.assign(userInfo, info);
-
-      return true;
-    }
-
-    return false;
+    if (session !== sessionVersion.value || error || !info) return false;
+    Object.assign(userInfo, info);
+    return true;
   }
 
   async function initUserInfo() {
-    const hasToken = getToken();
-
-    if (hasToken) {
-      const pass = await getUserInfo();
-
-      if (!pass) {
-        resetStore();
-      }
-    }
+    const originalToken = getToken();
+    if (!originalToken) return;
+    const session = sessionVersion.value;
+    const pass = await getUserInfo(session);
+    // 登录已切换或同一会话的令牌已更新时，之前失败的资料请求不能再让当前用户退出。
+    if (!pass && session === sessionVersion.value && originalToken === getToken()) await resetStore();
   }
 
   /** Set token (used for seamless token refresh) */
@@ -190,15 +171,14 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
   }
 
   async function logout() {
+    const session = sessionVersion.value;
     const { error } = await fetchLogout();
-    if (!error) {
-      resetStore();
-      useKnowledgeBaseStore().$reset();
-    }
+    if (!error && session === sessionVersion.value) await resetStore();
   }
 
   return {
     token,
+    sessionVersion,
     userInfo,
     isStaticSuper,
     isLogin,

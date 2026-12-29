@@ -1,6 +1,8 @@
 package com.yizhaoqi.smartpai.config;
 
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
@@ -8,6 +10,7 @@ import java.util.Arrays;
 import java.util.List;
 
 @Component
+@Order(Ordered.HIGHEST_PRECEDENCE) // 在账号、权限、索引和文档引导任务写入之前拒绝错误配置。
 public class ProductionConfigValidator implements CommandLineRunner {
 
     private final Environment environment;

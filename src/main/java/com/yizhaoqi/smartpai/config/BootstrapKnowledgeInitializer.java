@@ -5,12 +5,12 @@ import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.DocumentVectorRepository;
 import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
+import com.yizhaoqi.smartpai.service.DocumentService;
 import com.yizhaoqi.smartpai.service.ElasticsearchService;
 import com.yizhaoqi.smartpai.service.ParseService;
 import com.yizhaoqi.smartpai.service.VectorizationService;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
-import io.minio.RemoveObjectArgs;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.tika.exception.TikaException;
 import org.slf4j.Logger;
@@ -26,11 +26,8 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * 启动时导入内置知识库文档，确保新环境首次启动即可进行 RAG 问答。
@@ -42,6 +39,7 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
 
     private static final Logger logger = LoggerFactory.getLogger(BootstrapKnowledgeInitializer.class);
 
+    private final DocumentService documentService;
     private final ParseService parseService;
     private final VectorizationService vectorizationService;
     private final ElasticsearchService elasticsearchService;
@@ -68,13 +66,15 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
     @Value("${admin.bootstrap.username:}")
     private String adminUsername;
 
-    public BootstrapKnowledgeInitializer(ParseService parseService,
+    public BootstrapKnowledgeInitializer(DocumentService documentService,
+                                         ParseService parseService,
                                          VectorizationService vectorizationService,
                                          ElasticsearchService elasticsearchService,
                                          FileUploadRepository fileUploadRepository,
                                          DocumentVectorRepository documentVectorRepository,
                                          MinioClient minioClient,
                                          UserRepository userRepository) {
+        this.documentService = documentService;
         this.parseService = parseService;
         this.vectorizationService = vectorizationService;
         this.elasticsearchService = elasticsearchService;
@@ -99,12 +99,11 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
 
         cleanupBootstrapHistory(fileName, fileMd5, ownerUserId);
 
-        if (isBootstrapDocumentReady(fileMd5, fileName, ownerUserId)) {
-            logger.info("启动知识库文档已完成导入，跳过重复处理: fileName={}, fileMd5={}", fileName, fileMd5);
+        if (shouldSkipImport(fileMd5, fileName, ownerUserId)) {
             return;
         }
 
-        cleanupBootstrapData(fileMd5, ownerUserId);
+        documentService.cleanupBootstrapDocument(fileMd5, ownerUserId);
         importBootstrapDocument(documentPath, fileMd5, fileName, totalSize, ownerUserId);
     }
 
@@ -114,41 +113,18 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
             return;
         }
 
-        boolean keptCurrentRecord = false;
-        List<FileUpload> duplicateCurrentRecords = new ArrayList<>();
-        Set<String> staleFileMd5s = new LinkedHashSet<>();
-
-        for (FileUpload fileUpload : bootstrapHistory) {
-            if (currentFileMd5.equals(fileUpload.getFileMd5())) {
-                if (!keptCurrentRecord) {
-                    keptCurrentRecord = true;
-                } else {
-                    duplicateCurrentRecords.add(fileUpload);
-                }
-            } else {
-                staleFileMd5s.add(fileUpload.getFileMd5());
-            }
-        }
-
-        staleFileMd5s.forEach(staleFileMd5 -> {
-            logger.info("清理旧版本启动知识库文档: oldFileMd5={}, currentFileMd5={}", staleFileMd5, currentFileMd5);
-            cleanupBootstrapData(staleFileMd5, ownerUserId);
-        });
-
-        if (!duplicateCurrentRecords.isEmpty()) {
-            logger.warn("检测到重复的启动知识库文件记录，删除多余记录: fileName={}, fileMd5={}, duplicates={}",
-                    fileName, currentFileMd5, duplicateCurrentRecords.size());
-            fileUploadRepository.deleteAll(duplicateCurrentRecords);
+        // 历史表没有记录内置来源。不同摘要的同名记录也可能是管理员手动上传，不能当作旧版本清理。
+        List<FileUpload> duplicates = bootstrapHistory.stream()
+                .filter(file -> currentFileMd5.equals(file.getFileMd5()))
+                .skip(1)
+                .toList();
+        if (!duplicates.isEmpty()) {
+            fileUploadRepository.deleteAll(duplicates);
         }
     }
 
-    private boolean isBootstrapDocumentReady(String fileMd5, String fileName, String ownerUserId) {
+    private boolean shouldSkipImport(String fileMd5, String fileName, String ownerUserId) {
         Optional<FileUpload> existingFile = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, ownerUserId);
-        long fileRecordCount = fileUploadRepository.countByFileMd5AndUserId(fileMd5, ownerUserId);
-        long vectorCount = documentVectorRepository.countByFileMd5(fileMd5);
-        long pageAwareVectorCount = documentVectorRepository.countByFileMd5AndPageNumberIsNotNull(fileMd5);
-        long esCount = elasticsearchService.countByFileMd5(fileMd5);
-
         if (existingFile.isEmpty()) {
             return false;
         }
@@ -157,14 +133,24 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
         boolean metadataMatches = fileName.equals(fileUpload.getFileName())
                 && bootstrapOrgTag.equals(fileUpload.getOrgTag())
                 && bootstrapPublic == fileUpload.isPublic()
-                && fileUpload.getStatus() == 1;
-
-        boolean pageMetadataReady = !fileName.toLowerCase().endsWith(".pdf") || pageAwareVectorCount > 0;
-        if (metadataMatches && vectorCount > 0 && esCount > 0 && pageMetadataReady && fileRecordCount == 1) {
+                && fileUpload.getStatus() == FileUpload.STATUS_COMPLETED;
+        if (!metadataMatches) {
+            // 同一用户只能有一个同摘要记录，不能把普通上传的私有文件改成公开内置文档。
+            logger.warn("现有上传归属或权限与内置配置不符，保留原文件并跳过导入: fileMd5={}", fileMd5);
             return true;
         }
 
-        logger.info("启动知识库文档数据不完整、元数据已变化或存在重复记录，准备重新导入: fileMd5={}, fileRecords={}, vectors={}, pageAwareVectors={}, esDocs={}",
+        long fileRecordCount = fileUploadRepository.countByFileMd5AndUserId(fileMd5, ownerUserId);
+        long vectorCount = documentVectorRepository.countByFileMd5AndUserId(fileMd5, ownerUserId);
+        long pageAwareVectorCount = documentVectorRepository.countByFileMd5AndUserIdAndPageNumberIsNotNull(fileMd5, ownerUserId);
+        long esCount = elasticsearchService.countByFileMd5AndUserId(fileMd5, ownerUserId);
+        boolean pageMetadataReady = !fileName.toLowerCase().endsWith(".pdf") || pageAwareVectorCount > 0;
+        if (vectorCount > 0 && esCount > 0 && pageMetadataReady && fileRecordCount == 1) {
+            logger.info("启动知识库文档已完成导入，跳过重复处理: fileName={}, fileMd5={}", fileName, fileMd5);
+            return true;
+        }
+
+        logger.info("启动知识库文档数据不完整或存在重复记录，准备重新导入: fileMd5={}, fileRecords={}, vectors={}, pageAwareVectors={}, esDocs={}",
                 fileMd5, fileRecordCount, vectorCount, pageAwareVectorCount, esCount);
         return false;
     }
@@ -178,7 +164,7 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
         try (InputStream inputStream = Files.newInputStream(documentPath)) {
             parseService.parseAndSave(fileMd5, inputStream, ownerUserId, bootstrapOrgTag, bootstrapPublic);
         } catch (Exception e) {
-            cleanupBootstrapData(fileMd5, ownerUserId);
+            documentService.cleanupBootstrapDocument(fileMd5, ownerUserId);
             throw e;
         }
 
@@ -199,7 +185,7 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
 
             logger.info("启动知识库文档导入完成: fileName={}, fileMd5={}", fileName, fileMd5);
         } catch (Exception e) {
-            cleanupBootstrapData(fileMd5, ownerUserId);
+            documentService.cleanupBootstrapDocument(fileMd5, ownerUserId);
             throw e;
         }
     }
@@ -222,37 +208,6 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
             logger.info("启动知识库文档已写入 MinIO: bucket={}, object={}", minioBucketName, objectName);
         } catch (Exception e) {
             throw new RuntimeException("写入 MinIO 失败", e);
-        }
-    }
-
-    private void cleanupBootstrapData(String fileMd5, String ownerUserId) {
-        try {
-            minioClient.removeObject(
-                    RemoveObjectArgs.builder()
-                            .bucket(minioBucketName)
-                            .object("merged/" + fileMd5)
-                            .build()
-            );
-        } catch (Exception e) {
-            logger.warn("清理启动知识库 MinIO 文件失败: fileMd5={}, error={}", fileMd5, e.getMessage());
-        }
-
-        try {
-            elasticsearchService.deleteByFileMd5(fileMd5);
-        } catch (Exception e) {
-            logger.warn("清理启动知识库 ES 数据失败: fileMd5={}, error={}", fileMd5, e.getMessage());
-        }
-
-        try {
-            documentVectorRepository.deleteByFileMd5(fileMd5);
-        } catch (Exception e) {
-            logger.warn("清理启动知识库分块数据失败: fileMd5={}, error={}", fileMd5, e.getMessage());
-        }
-
-        try {
-            fileUploadRepository.deleteByFileMd5AndUserId(fileMd5, ownerUserId);
-        } catch (Exception e) {
-            logger.warn("清理启动知识库文件记录失败: fileMd5={}, error={}", fileMd5, e.getMessage());
         }
     }
 

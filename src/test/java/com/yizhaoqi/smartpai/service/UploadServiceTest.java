@@ -1,6 +1,5 @@
 package com.yizhaoqi.smartpai.service;
 
-import com.yizhaoqi.smartpai.config.MinioConfig;
 import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.ChunkInfo;
 import com.yizhaoqi.smartpai.model.FileUpload;
@@ -48,9 +47,6 @@ class UploadServiceTest {
     @Mock
     private ChunkInfoRepository chunkInfoRepository;
 
-    @Mock
-    private MinioConfig minioConfig;
-
     private UploadService uploadService;
 
     @BeforeEach
@@ -61,7 +57,6 @@ class UploadServiceTest {
         ReflectionTestUtils.setField(uploadService, "minioClient", minioClient);
         ReflectionTestUtils.setField(uploadService, "fileUploadRepository", fileUploadRepository);
         ReflectionTestUtils.setField(uploadService, "chunkInfoRepository", chunkInfoRepository);
-        ReflectionTestUtils.setField(uploadService, "minioConfig", minioConfig);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
     }
 

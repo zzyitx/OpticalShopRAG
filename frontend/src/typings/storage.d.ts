@@ -3,10 +3,6 @@ declare namespace StorageType {
   interface Session {
     /** The theme color */
     themeColor: string;
-    // /**
-    //  * the theme settings
-    //  */
-    // themeSettings: App.Theme.ThemeSetting;
   }
 
   interface Local {
@@ -39,10 +35,9 @@ declare namespace StorageType {
     };
     /** The last login user id */
     lastLoginUserId: number;
-    /** Remembered login credentials on the current device */
+    /** 仅在用户勾选记住账号时保留用户名，禁止持久化口令。 */
     rememberedLogin: {
       userName: string;
-      password: string;
     };
   }
 }

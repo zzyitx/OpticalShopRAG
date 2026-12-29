@@ -5,6 +5,7 @@ import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.RegistrationMode;
 import com.yizhaoqi.smartpai.model.OrganizationTag;
 import com.yizhaoqi.smartpai.model.User;
+import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import com.yizhaoqi.smartpai.repository.OrganizationTagRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
 import com.yizhaoqi.smartpai.utils.PasswordUtil;
@@ -33,6 +34,7 @@ import java.util.Set;
 import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.UUID;
 
 /**
@@ -62,6 +64,9 @@ public class UserService {
     
     @Autowired
     private OrganizationTagRepository organizationTagRepository;
+
+    @Autowired
+    private FileUploadRepository fileUploadRepository;
     
     @Autowired
     private OrgTagCacheService orgTagCacheService;
@@ -78,26 +83,13 @@ public class UserService {
     @Value("${spring.servlet.multipart.max-file-size:50MB}")
     private String globalUploadMaxFileSize;
 
-    /**
-     * 注册新用户。
-     *
-     * @param username 要注册的用户名
-     * @param password 要注册的用户密码
-     * @throws CustomException 如果用户名已存在，则抛出异常
-     */
-    @Transactional
-    public void registerUser(String username, String password) {
-        registerUser(username, password, null);
-    }
 
     @Transactional
     public void registerUser(String username, String password, String inviteCode) {
         validateRegistrationPolicy(username, inviteCode);
         validatePassword(password);
 
-        // 检查数据库中是否已存在该用户名
         if (userRepository.findByUsername(username).isPresent()) {
-            // 若用户名已存在，抛出自定义异常，状态码为 400 Bad Request
             throw new CustomException("Username already exists", HttpStatus.BAD_REQUEST);
         }
         
@@ -106,9 +98,7 @@ public class UserService {
         
         User user = new User();
         user.setUsername(username);
-        // 对密码进行加密处理并设置到 User 对象中
         user.setPassword(PasswordUtil.encode(password));
-        // 设置用户角色为普通用户
         user.setRole(User.Role.USER);
         
         // 保存用户以生成ID
@@ -150,11 +140,9 @@ public class UserService {
      * 创建用户的私人组织标签
      */
     private void createPrivateOrgTag(String privateTagId, String username, User owner) {
-        // 检查私人标签是否已存在
         if (!organizationTagRepository.existsByTagId(privateTagId)) {
             logger.info("Creating private organization tag for user: {}", username);
             
-            // 创建私人组织标签
             OrganizationTag privateTag = new OrganizationTag();
             privateTag.setTagId(privateTagId);
             privateTag.setName(username + PRIVATE_ORG_NAME_SUFFIX);
@@ -181,7 +169,6 @@ public class UserService {
             User creator = adminUser.orElseThrow(
                     () -> new CustomException("No admin user exists to initialize default organization tag", HttpStatus.INTERNAL_SERVER_ERROR));
             
-            // 创建默认组织标签
             OrganizationTag defaultTag = new OrganizationTag();
             defaultTag.setTagId(DEFAULT_ORG_TAG);
             defaultTag.setName(DEFAULT_ORG_NAME);
@@ -210,7 +197,6 @@ public class UserService {
             throw new CustomException("Only administrators can create admin accounts", HttpStatus.FORBIDDEN);
         }
         
-        // 检查数据库中是否已存在该用户名
         if (userRepository.findByUsername(username).isPresent()) {
             throw new CustomException("Username already exists", HttpStatus.BAD_REQUEST);
         }
@@ -241,12 +227,9 @@ public class UserService {
     public String authenticateUser(String username, String password) {
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new CustomException("Invalid username or password", HttpStatus.UNAUTHORIZED));
-        // 比较输入的密码和数据库中存储的加密密码是否匹配
         if (!PasswordUtil.matches(password, user.getPassword())) {
-            // 若不匹配，抛出自定义异常，状态码为 401 Unauthorized
             throw new CustomException("Invalid username or password", HttpStatus.UNAUTHORIZED);
         }
-        // 认证成功，返回用户的用户名
         return user.getUsername();
     }
     
@@ -311,45 +294,47 @@ public class UserService {
             throw new CustomException("Only administrators can assign organization tags", HttpStatus.FORBIDDEN);
         }
         
-        // 查找用户
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new CustomException("User not found", HttpStatus.NOT_FOUND));
         
-        // 验证所有标签是否存在
+        applyOrganizationMembership(user, orgTags, null);
+        userRepository.save(user);
+        orgTagCacheService.invalidateUserAfterCommit(user.getUsername());
+    }
+
+    /** 用户管理和权限中心共用成员校验。由调用方在同一事务中保存用户并安排缓存失效。 */
+    public void applyOrganizationMembership(User user, List<String> orgTags, String requestedPrimary) {
+        if (orgTags == null) {
+            throw new CustomException("缺少组织标签列表", HttpStatus.BAD_REQUEST);
+        }
+        String privateTagId = PRIVATE_TAG_PREFIX + user.getUsername();
+        Set<String> finalTags = new LinkedHashSet<>();
         for (String tagId : orgTags) {
+            if (tagId == null || tagId.isBlank() || tagId.contains(",")
+                    || (tagId.startsWith(PRIVATE_TAG_PREFIX) && !privateTagId.equals(tagId))) {
+                throw new CustomException("无效的组织标签", HttpStatus.BAD_REQUEST);
+            }
             if (!organizationTagRepository.existsByTagId(tagId)) {
                 throw new CustomException("Organization tag " + tagId + " not found", HttpStatus.NOT_FOUND);
             }
+            finalTags.add(tagId);
         }
-        
-        // 获取用户的现有组织标签
-        Set<String> existingTags = new HashSet<>();
-        if (user.getOrgTags() != null && !user.getOrgTags().isEmpty()) {
-            Collections.addAll(existingTags, user.getOrgTags().split(","));
-        }
-        
-        // 找出并保留用户的私人组织标签
-        String privateTagId = PRIVATE_TAG_PREFIX + user.getUsername();
-        boolean hasPrivateTag = existingTags.contains(privateTagId);
-        
-        // 确保用户的私人组织标签不会被删除
-        Set<String> finalTags = new HashSet<>(orgTags);
-        if (hasPrivateTag && !finalTags.contains(privateTagId)) {
+
+        // 私人空间不可被两个管理入口的批量覆盖操作移除。
+        if (OrgTagCacheService.directTags(user).contains(privateTagId)) {
             finalTags.add(privateTagId);
         }
-        
-        // 将标签列表转换为逗号分隔的字符串
-        String orgTagsStr = String.join(",", finalTags);
-        user.setOrgTags(orgTagsStr);
-        
-        // 撤销当前主组织时，从仍被授权的组织中选取上传默认值。
-        if (!finalTags.contains(user.getPrimaryOrg())) {
-            user.setPrimaryOrg(selectFallbackPrimaryOrg(hasPrivateTag, privateTagId, finalTags));
+        String primary = user.getPrimaryOrg();
+        if (requestedPrimary != null && !requestedPrimary.isBlank()) {
+            primary = requestedPrimary.trim();
+            if (!finalTags.contains(primary)) {
+                throw new CustomException("主组织必须属于已分配的组织", HttpStatus.BAD_REQUEST);
+            }
+        } else if (!finalTags.contains(primary)) {
+            primary = selectFallbackPrimaryOrg(finalTags.contains(privateTagId), privateTagId, finalTags);
         }
-        
-        userRepository.save(user);
-        
-        orgTagCacheService.invalidateUserAfterCommit(user.getUsername());
+        user.setOrgTags(String.join(",", finalTags));
+        user.setPrimaryOrg(primary);
     }
 
     private String selectFallbackPrimaryOrg(boolean hasPrivateTag, String privateTagId, Set<String> finalTags) {
@@ -378,7 +363,6 @@ public class UserService {
         List<String> orgTags = OrgTagCacheService.directTags(user);
         String primaryOrg = user.getPrimaryOrg();
         
-        // 获取组织标签的详细信息
         List<Map<String, Object>> orgTagDetails = new ArrayList<>();
         for (String tagId : orgTags) {
             OrganizationTag tag = organizationTagRepository.findByTagId(tagId)
@@ -458,7 +442,6 @@ public class UserService {
         // 获取所有根节点（parentTag为null的标签）
         List<OrganizationTag> rootTags = organizationTagRepository.findByParentTag(null);
         
-        // 递归构建标签树
         return buildTagTreeRecursive(rootTags);
     }
     
@@ -480,7 +463,6 @@ public class UserService {
             node.put("uploadMaxSizeBytes", tag.getUploadMaxSizeBytes());
             node.put("uploadMaxSizeMb", toUploadMaxSizeMb(tag.getUploadMaxSizeBytes()));
             
-            // 获取子标签
             List<OrganizationTag> children = organizationTagRepository.findByParentTag(tag.getTagId());
             if (!children.isEmpty()) {
                 node.put("children", buildTagTreeRecursive(children));
@@ -514,28 +496,23 @@ public class UserService {
             throw new CustomException("Only administrators can update organization tags", HttpStatus.FORBIDDEN);
         }
         
-        // 获取要更新的标签
         OrganizationTag tag = organizationTagRepository.findByTagId(tagId)
                 .orElseThrow(() -> new CustomException("Organization tag not found", HttpStatus.NOT_FOUND));
         
         // 如果指定了父标签，检查父标签是否存在
         if (parentTag != null && !parentTag.isEmpty()) {
-            // 检查是否为自身
             if (tagId.equals(parentTag)) {
                 throw new CustomException("A tag cannot be its own parent", HttpStatus.BAD_REQUEST);
             }
             
-            // 检查是否存在
             organizationTagRepository.findByTagId(parentTag)
                     .orElseThrow(() -> new CustomException("Parent tag not found", HttpStatus.NOT_FOUND));
             
-            // 检查是否会形成循环
             if (wouldFormCycle(tagId, parentTag)) {
                 throw new CustomException("Setting this parent would create a cycle in the tag hierarchy", HttpStatus.BAD_REQUEST);
             }
         }
         
-        // 更新标签
         if (name != null && !name.isEmpty()) {
             tag.setName(name);
         }
@@ -574,13 +551,11 @@ public class UserService {
     private boolean wouldFormCycle(String tagId, String newParentId) {
         String currentParentId = newParentId;
         
-        // 检查是否形成循环
         while (currentParentId != null && !currentParentId.isEmpty()) {
             if (tagId.equals(currentParentId)) {
                 return true; // 形成循环
             }
             
-            // 获取父标签的父标签
             Optional<OrganizationTag> parentTag = organizationTagRepository.findByTagId(currentParentId);
             if (parentTag.isEmpty()) {
                 break;
@@ -608,51 +583,32 @@ public class UserService {
             throw new CustomException("Only administrators can delete organization tags", HttpStatus.FORBIDDEN);
         }
         
-        // 获取要删除的标签
         OrganizationTag tag = organizationTagRepository.findByTagId(tagId)
                 .orElseThrow(() -> new CustomException("Organization tag not found", HttpStatus.NOT_FOUND));
         
         // 检查是否是特殊标签（如默认标签）
-        if (DEFAULT_ORG_TAG.equals(tagId)) {
+        if (DEFAULT_ORG_TAG.equals(tag.getTagId())) {
             throw new CustomException("Cannot delete the default organization tag", HttpStatus.BAD_REQUEST);
         }
         
-        // 检查是否有子标签
+        tagId = tag.getTagId();
         List<OrganizationTag> children = organizationTagRepository.findByParentTag(tagId);
         if (!children.isEmpty()) {
             throw new CustomException("Cannot delete a tag with child tags", HttpStatus.BAD_REQUEST);
         }
         
-        // 检查是否有用户使用此标签
-        List<User> users = userRepository.findAll();
-        for (User user : users) {
-            if (user.getOrgTags() != null && !user.getOrgTags().isEmpty()) {
-                Set<String> userTags = new HashSet<>(Arrays.asList(user.getOrgTags().split(",")));
-                if (userTags.contains(tagId)) {
-                    throw new CustomException("Cannot delete a tag that is assigned to users", HttpStatus.CONFLICT);
-                }
-                
-                // 检查是否被用作主组织标签
-                if (tagId.equals(user.getPrimaryOrg())) {
-                    throw new CustomException("Cannot delete a tag that is used as primary organization", HttpStatus.CONFLICT);
-                }
+        // 主组织可能单独存在。历史成员列表也需按实际授权逻辑去除空格和空项。
+        for (User user : userRepository.findAll()) {
+            if (tagId.equals(user.getPrimaryOrg()) || OrgTagCacheService.directTags(user).contains(tagId)) {
+                throw new CustomException("Cannot delete a tag that is assigned to users", HttpStatus.CONFLICT);
             }
         }
-        
-        // 检查是否有文档使用此标签（此处应检查file_upload表中的org_tag字段）
-        // 由于我们没有直接访问FileUploadRepository，这里采用简化的方式检查
-        // 实际实现中，应该注入FileUploadRepository并使用正确的查询方法
-        try {
-            long fileCount = 0; // 应该是 fileUploadRepository.countByOrgTag(tagId);
-            if (fileCount > 0) {
-                throw new CustomException("Cannot delete a tag that is associated with documents", HttpStatus.CONFLICT);
-            }
-        } catch (Exception e) {
-            logger.error("Error checking file usage of tag: {}", tagId, e);
-            throw new CustomException("Failed to check if tag is used by documents", HttpStatus.INTERNAL_SERVER_ERROR);
+
+        // 文件的组织标识独立于当前成员关系，最后一个成员离开后文件仍可能存在。
+        if (fileUploadRepository.existsByOrgTag(tagId)) {
+            throw new CustomException("Cannot delete a tag that is associated with documents", HttpStatus.CONFLICT);
         }
-        
-        // 删除标签
+
         organizationTagRepository.delete(tag);
         
         // 清除所有标签缓存，因为层级关系可能变化
@@ -701,7 +657,6 @@ public class UserService {
             userList.add(buildUserListItem(user, tagById, snapshot));
         }
         
-        // 构建返回结果
         Map<String, Object> result = new HashMap<>();
         result.put("content", userList);
         result.put("totalElements", userPage.getTotalElements());

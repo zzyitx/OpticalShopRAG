@@ -28,7 +28,6 @@ public class TokenCacheService {
     @Autowired
     private RedisTemplate<String, Object> redisTemplate;
     
-    // Redis key前缀
     private static final String TOKEN_PREFIX = "jwt:valid:";
     private static final String USER_TOKENS_PREFIX = "jwt:user:";
     private static final String REFRESH_PREFIX = "jwt:refresh:";
@@ -101,7 +100,6 @@ public class TokenCacheService {
             
             redisTemplate.opsForValue().set(key, tokenInfo, ttlSeconds, TimeUnit.SECONDS);
             
-            // 同时添加到用户token集合中
             addTokenToUser(userId, tokenId, expireTimeMs);
             
             logger.debug("Token cached: {} for user: {}", tokenId, username);
@@ -298,22 +296,7 @@ public class TokenCacheService {
             );
         }
     }
-    
-    /**
-     * 从缓存中获取token信息
-     */
-    @SuppressWarnings("unchecked")
-    public Map<String, Object> getTokenInfo(String tokenId) {
-        try {
-            String key = TOKEN_PREFIX + tokenId;
-            Object tokenInfo = redisTemplate.opsForValue().get(key);
-            return tokenInfo != null ? (Map<String, Object>) tokenInfo : null;
-        } catch (Exception e) {
-            logger.error("Failed to get token info: {}", tokenId, e);
-            return null;
-        }
-    }
-    
+
     /**
      * 验证refresh token是否有效
      */
@@ -326,22 +309,7 @@ public class TokenCacheService {
             return false;
         }
     }
-    
-    /**
-     * 获取refresh token信息
-     */
-    @SuppressWarnings("unchecked")
-    public Map<String, Object> getRefreshTokenInfo(String refreshTokenId) {
-        try {
-            String key = REFRESH_PREFIX + refreshTokenId;
-            Object refreshInfo = redisTemplate.opsForValue().get(key);
-            return refreshInfo != null ? (Map<String, Object>) refreshInfo : null;
-        } catch (Exception e) {
-            logger.error("Failed to get refresh token info: {}", refreshTokenId, e);
-            return null;
-        }
-    }
-    
+
     /**
      * 将token加入黑名单（主动失效）
      */
@@ -361,30 +329,15 @@ public class TokenCacheService {
             throw new IllegalStateException("远端撤销失败: " + tokenId, e);
         }
     }
-    
-    /**
-     * 检查token是否在黑名单中
-     */
-    public boolean isTokenBlacklisted(String tokenId) {
-        try {
-            String key = BLACKLIST_PREFIX + tokenId;
-            return Boolean.TRUE.equals(redisTemplate.hasKey(key));
-        } catch (Exception e) {
-            logger.error("Failed to check token blacklist: {}", tokenId, e);
-            return false;
-        }
-    }
-    
+
     /**
      * 移除token缓存
      */
     public void removeToken(String tokenId, String userId) {
         markLocallyRevoked(tokenId);
         try {
-            // 从有效token缓存中移除
             redisTemplate.delete(TOKEN_PREFIX + tokenId);
 
-            // 从用户token集合中移除
             if (userId != null) {
                 removeTokenFromUser(userId, tokenId);
             }
@@ -414,7 +367,6 @@ public class TokenCacheService {
                 }
             }
 
-            // 清空用户token集合
             redisTemplate.delete(userTokenKey);
 
             logger.info("All tokens removed for user: {}", userId);
@@ -432,7 +384,6 @@ public class TokenCacheService {
             String key = USER_TOKENS_PREFIX + userId + ":tokens";
             redisTemplate.opsForSet().add(key, tokenId);
             
-            // 设置过期时间
             long ttlSeconds = (expireTimeMs - System.currentTimeMillis()) / 1000 + 300;
             redisTemplate.expire(key, Duration.ofSeconds(ttlSeconds));
         } catch (Exception e) {
@@ -452,17 +403,4 @@ public class TokenCacheService {
         }
     }
     
-    /**
-     * 获取用户的活跃token数量
-     */
-    public long getUserActiveTokenCount(String userId) {
-        try {
-            String key = USER_TOKENS_PREFIX + userId + ":tokens";
-            Long count = redisTemplate.opsForSet().size(key);
-            return count != null ? count : 0;
-        } catch (Exception e) {
-            logger.error("Failed to get user active token count: {}", userId, e);
-            return 0;
-        }
-    }
 }

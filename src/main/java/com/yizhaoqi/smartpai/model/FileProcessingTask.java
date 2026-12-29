@@ -23,17 +23,4 @@ public class FileProcessingTask {
     private String taskType; // 任务类型
     private String requesterId; // 发起重试的用户
     
-    /**
-     * 向后兼容的构造函数
-     */
-    public FileProcessingTask(String fileMd5, String filePath, String fileName) {
-        this.fileMd5 = fileMd5;
-        this.filePath = filePath;
-        this.fileName = fileName;
-        this.userId = null;
-        this.orgTag = "DEFAULT";
-        this.isPublic = false;
-        this.taskType = TASK_TYPE_UPLOAD_PROCESS;
-        this.requesterId = null;
-    }
 }

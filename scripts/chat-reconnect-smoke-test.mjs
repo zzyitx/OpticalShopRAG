@@ -4,7 +4,7 @@ const DEFAULTS = {
   apiBase: 'http://127.0.0.1:8081/api/v1',
   wsBase: 'ws://127.0.0.1:8081/chat',
   username: 'admin',
-  password: 'PaiSmart2026!',
+  password: process.env.PAI_SMOKE_PASSWORD,
   prompt:
     '请用6个编号小节介绍派聪明的企业知识库与RAG工作流，每节控制在80字左右，最后补3条实施建议。',
   disconnectAfterChunks: 10,
@@ -66,6 +66,8 @@ function parseArgs(argv) {
         throw new Error(`unknown option: --${key}`);
     }
   }
+  if (!config.password) throw new Error('请通过 PAI_SMOKE_PASSWORD 或 --password 提供测试账号密码');
+  if (!Number.isSafeInteger(config.timeoutMs) || config.timeoutMs <= 0) throw new Error('invalid --timeout-ms');
   return config;
 }
 
@@ -82,6 +84,7 @@ async function login(config) {
   const response = await fetch(`${config.apiBase}/users/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(config.timeoutMs),
     body: JSON.stringify({
       username: config.username,
       password: config.password
@@ -90,7 +93,7 @@ async function login(config) {
 
   const json = await readJson(response);
   if (!response.ok || !json?.data?.token) {
-    throw new Error(`login failed: status=${response.status} body=${JSON.stringify(json)}`);
+    throw new Error(`login failed: status=${response.status}`);
   }
 
   return json.data.token;
@@ -98,6 +101,7 @@ async function login(config) {
 
 async function getJson(path, token, config) {
   const response = await fetch(`${config.apiBase}${path}`, {
+    signal: AbortSignal.timeout(config.timeoutMs),
     headers: { Authorization: `Bearer ${token}` }
   });
   const json = await readJson(response);
@@ -109,29 +113,24 @@ function logStep(label, payload) {
   console.log(`[chat-reconnect] ${label}${suffix}`);
 }
 
-async function waitForSocketClose(socket) {
-  if (socket.readyState === WebSocket.CLOSED) return;
-  await new Promise(resolve => {
-    socket.addEventListener('close', () => resolve(), { once: true });
-  });
-}
-
 async function runPrimarySocket(token, config) {
   let generationId = null;
   let conversationId = null;
   let chunkCount = 0;
   let content = '';
-  let closeScheduled = false;
+  let disconnectTimer;
+  let disconnectStarted = false;
   let socketError = null;
 
   const socket = new WebSocket(`${config.wsBase}/${token}`);
-  const opened = new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true });
-    socket.addEventListener('error', reject, { once: true });
-  });
-
-  const closed = new Promise(resolve => {
-    socket.addEventListener('close', event => resolve(event), { once: true });
+  let timeout;
+  const closed = new Promise((resolve, reject) => {
+    timeout = setTimeout(() => {
+      reject(new Error('timeout waiting for ws1 disconnect'));
+      socket.close();
+    }, config.timeoutMs);
+    socket.addEventListener('error', () => reject(new Error('ws1 connection failed')), { once: true });
+    socket.addEventListener('close', resolve, { once: true });
   });
 
   socket.addEventListener('message', event => {
@@ -143,6 +142,7 @@ async function runPrimarySocket(token, config) {
       return;
     }
 
+    if (generationId && payload.generationId && generationId !== payload.generationId) return;
     if (payload.type === 'start') {
       generationId = payload.generationId;
       conversationId = payload.conversationId;
@@ -156,27 +156,34 @@ async function runPrimarySocket(token, config) {
       return;
     }
 
-    if (payload.chunk) {
+    if (payload.type === 'completion') {
+      socketError = { message: '主连接在模拟断线前已完成，请增加回答长度或提前断开' };
+      socket.close();
+      return;
+    }
+    if (generationId && generationId === payload.generationId && payload.chunk) {
       chunkCount += 1;
       content += payload.chunk;
-      if (!closeScheduled && chunkCount >= config.disconnectAfterChunks) {
-        closeScheduled = true;
-        setTimeout(() => {
+      if (!disconnectTimer && chunkCount >= config.disconnectAfterChunks) {
+        disconnectTimer = setTimeout(() => {
+          disconnectStarted = true;
           socket.close(1000, 'simulate-offline');
         }, config.disconnectDelayMs);
       }
     }
   });
 
-  await opened;
-  const closeEvent = await closed;
+  const closeEvent = await closed.finally(() => {
+    clearTimeout(timeout);
+    clearTimeout(disconnectTimer);
+  });
 
   if (socketError) {
     throw new Error(`ws1 failed: ${JSON.stringify(socketError)}`);
   }
 
-  if (!generationId) {
-    throw new Error('ws1 closed before generationId was received');
+  if (!generationId || !disconnectStarted || closeEvent.code !== 1000) {
+    throw new Error('ws1 closed before simulated disconnect');
   }
 
   logStep('ws1-closed', {
@@ -194,7 +201,6 @@ async function runReconnectSocket(token, generationId, config) {
   let chunkCount = 0;
   let content = '';
   let completion = null;
-  let socketError = null;
 
   const socket = new WebSocket(`${config.wsBase}/${token}`);
 
@@ -212,6 +218,8 @@ async function runReconnectSocket(token, generationId, config) {
         return;
       }
 
+      // 同一用户可能有多项生成任务，其他任务的分片或完成通知均不能作为恢复证据。
+      if (payload.generationId !== generationId) return;
       if (payload.chunk) {
         chunkCount += 1;
         content += payload.chunk;
@@ -219,7 +227,6 @@ async function runReconnectSocket(token, generationId, config) {
       }
 
       if (payload.type === 'error' || payload.error || Number(payload.code) >= 400) {
-        socketError = payload;
         clearTimeout(timeout);
         socket.close(4001, 'server-error');
         reject(new Error(`ws2 failed: ${JSON.stringify(payload)}`));
@@ -234,17 +241,15 @@ async function runReconnectSocket(token, generationId, config) {
       }
     });
 
+    socket.addEventListener('close', () => {
+      clearTimeout(timeout);
+      if (!completion) reject(new Error('ws2 closed before target completion'));
+    }, { once: true });
     socket.addEventListener('error', error => {
       clearTimeout(timeout);
       reject(error);
     }, { once: true });
   });
-
-  await waitForSocketClose(socket);
-
-  if (socketError) {
-    throw new Error(`ws2 failed: ${JSON.stringify(socketError)}`);
-  }
 
   logStep('ws2-completed', {
     generationId,
@@ -258,7 +263,7 @@ async function runReconnectSocket(token, generationId, config) {
 
 function assertSnapshotOk(label, result, expectedGenerationId) {
   if (result.status !== 200) {
-    throw new Error(`${label} request failed: status=${result.status} body=${JSON.stringify(result.json)}`);
+    throw new Error(`${label} request failed: status=${result.status}`);
   }
 
   const generationId = result.json?.data?.generationId ?? null;
@@ -334,6 +339,9 @@ async function main() {
   }
   if (secondSocket.completion?.status !== 'finished') {
     throw new Error(`ws2 completion status is not finished: ${secondSocket.completion?.status ?? 'null'}`);
+  }
+  if (finalContentLength < preReconnectLength || !finalSnapshot.json.data.content.endsWith(secondSocket.content)) {
+    throw new Error('final snapshot does not contain the reconnected stream');
   }
   if (finalStatus !== 'COMPLETED') {
     throw new Error(`final snapshot status is not COMPLETED: ${finalStatus}`);

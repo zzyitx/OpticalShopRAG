@@ -9,11 +9,10 @@ import java.util.List;
 
 public interface UserBusinessRoleRepository extends JpaRepository<UserBusinessRole, Long> {
 
-    List<UserBusinessRole> findByUserId(Long userId);
 
     void deleteByUserId(Long userId);
 
-    boolean existsByUserIdAndRoleId(Long userId, Long roleId);
+    boolean existsByUserId(Long userId);
 
     @Query("select ubr.roleId from UserBusinessRole ubr where ubr.userId = :userId")
     List<Long> findRoleIdsByUserId(@Param("userId") Long userId);

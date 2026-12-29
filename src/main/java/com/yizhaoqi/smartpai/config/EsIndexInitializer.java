@@ -14,7 +14,6 @@ import org.apache.http.ConnectionClosedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 import java.io.StringReader;
 import java.net.ConnectException;
@@ -60,7 +59,6 @@ public class EsIndexInitializer implements CommandLineRunner {
                 logger.error("Elasticsearch连接已关闭，等待5秒后重试...");
                 try {
                     Thread.sleep(5000); // 等待5秒后重试
-                    // 重新尝试初始化索引
                     initializeIndex();
                 } catch (Exception retryException) {
                     String diagnostic = buildDiagnosticMessage(retryException);
@@ -75,12 +73,7 @@ public class EsIndexInitializer implements CommandLineRunner {
         }
     }
 
-    /**
-     * 初始化索引的核心逻辑
-     * @throws Exception
-     */
     private void initializeIndex() throws Exception {
-        // 检查索引是否存在
         BooleanResponse existsResponse = esClient.indices().exists(ExistsRequest.of(e -> e.index("knowledge_base")));
         if (!existsResponse.value()) {
             createIndex();
@@ -89,17 +82,12 @@ public class EsIndexInitializer implements CommandLineRunner {
         }
     }
 
-    /**
-     * 创建索引
-     * @throws Exception
-     */
     private void createIndex() throws Exception {
         // 读取 JSON 文件内容，使用 InputStream 方式支持 JAR 包内资源
         String mappingJson;
         try (var inputStream = mappingResource.getInputStream()) {
             mappingJson = new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
         }
-        // 创建索引并应用映射
         CreateIndexRequest createIndexRequest = CreateIndexRequest.of(c -> c
                 .index("knowledge_base") // 索引名称
                 .withJson(new StringReader(mappingJson)) // 使用 JSON 文件定义映射

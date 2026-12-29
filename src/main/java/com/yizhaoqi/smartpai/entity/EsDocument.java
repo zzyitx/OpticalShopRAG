@@ -1,6 +1,5 @@
 package com.yizhaoqi.smartpai.entity;
 
-
 import com.fasterxml.jackson.annotation.JsonAlias;
 import lombok.Data;
 
@@ -37,9 +36,6 @@ public class EsDocument {
     public EsDocument() {
     }
 
-    /**
-     * 完整构造函数，包含权限字段
-     */
     public EsDocument(String id, String fileMd5, int chunkId, String content,
                      Integer pageNumber, String anchorText,
                      float[] vector, String modelVersion, 
@@ -56,6 +52,5 @@ public class EsDocument {
         this.orgTag = orgTag;
         this.isPublic = isPublic;
     }
-    
 
 }

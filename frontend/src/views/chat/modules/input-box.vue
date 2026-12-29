@@ -1,6 +1,14 @@
 <script setup lang="ts">
 const chatStore = useChatStore();
-const { connectionStatus, input, isRateLimited, list, rateLimitRemainingSeconds, wsData } = storeToRefs(chatStore);
+const {
+  connectionStatus,
+  input,
+  isRateLimited,
+  list,
+  generating: isSending,
+  rateLimitRemainingSeconds,
+  wsData
+} = storeToRefs(chatStore);
 
 function buildWsErrorMessage(data: Record<string, any>) {
   if (data.code === 429) {
@@ -33,20 +41,17 @@ let generationStatusTimer: number | null = null;
 let lastStreamContentLength = 0;
 let lastStreamContentChangedAt = 0;
 
-const isSending = computed(() => {
-  return (
-    latestMessage.value?.role === 'assistant' && ['loading', 'pending'].includes(latestMessage.value?.status || '')
-  );
-});
-
 const sendDisabled = computed(() => {
+  if (chatStore.archived || chatStore.switching || chatStore.messagesLoading || connectionStatus.value !== 'OPEN') {
+    return true;
+  }
   if (isSending.value) {
-    return false;
+    return !latestMessage.value.generationId;
   }
   if (isRateLimited.value) {
     return true;
   }
-  return !input.value.message || ['CLOSED', 'CONNECTING'].includes(connectionStatus.value);
+  return !input.value.message.trim();
 });
 
 const connectionText = computed(() => {
@@ -66,25 +71,12 @@ const cooldownText = computed(() => {
   if (!isRateLimited.value) {
     return '';
   }
-  return `${rateLimitRemainingSeconds} 秒后可重新发送`;
+  return `${rateLimitRemainingSeconds.value} 秒后可重新发送`;
 });
 
 function findAssistantMessage(generationId?: string) {
-  if (generationId) {
-    for (let i = list.value.length - 1; i >= 0; i -= 1) {
-      const item = list.value[i];
-      if (item?.role === 'assistant' && item.generationId === generationId) {
-        return item;
-      }
-    }
-  }
-
-  const latest = list.value[list.value.length - 1];
-  if (latest?.role === 'assistant') {
-    return latest;
-  }
-
-  return null;
+  if (!generationId) return null;
+  return list.value.findLast(item => item.role === 'assistant' && item.generationId === generationId);
 }
 
 function handleStartPayload(assistant: Api.Chat.Message, payload: Record<string, any>) {
@@ -102,18 +94,22 @@ function handleCompletionPayload(assistant: Api.Chat.Message, payload: Record<st
     assistant.status = 'error';
   }
 
+  if (payload.persistenceDegraded) {
+    window.$message?.warning(payload.persistenceWarning || '本次回复未能保存，刷新后可能无法在历史中找到。');
+  }
   if (payload.referenceMappings) {
     assistant.referenceMappings = payload.referenceMappings;
   }
-  markExecutingToolsAsSuccess(assistant);
+  updateExecutingToolStatus(assistant, 'success');
   stopGenerationStatusMonitor();
+  chatStore.loadSessions();
 }
 
 function handleStopPayload(assistant: Api.Chat.Message) {
   if (assistant.status !== 'error') {
     assistant.status = 'finished';
   }
-  markExecutingToolsAsSuccess(assistant);
+  updateExecutingToolStatus(assistant, 'success');
   stopGenerationStatusMonitor();
 }
 
@@ -125,7 +121,7 @@ function handleErrorPayload(assistant: Api.Chat.Message, payload: Record<string,
   const message = buildWsErrorMessage(payload);
   assistant.status = 'error';
   assistant.content = message;
-  markExecutingToolsAsFailed(assistant);
+  updateExecutingToolStatus(assistant, 'failed');
   stopGenerationStatusMonitor();
 
   if (Number(payload.code) === 429) {
@@ -155,7 +151,7 @@ function startGenerationStatusMonitor() {
   lastStreamContentLength = 0;
   lastStreamContentChangedAt = startedAt;
   generationStatusTimer = window.setInterval(async () => {
-    const assistant = findAssistantMessage(latestMessage.value?.generationId);
+    const assistant = latestMessage.value;
     if (!assistant || assistant.role !== 'assistant') {
       stopGenerationStatusMonitor();
       return;
@@ -164,7 +160,10 @@ function startGenerationStatusMonitor() {
       stopGenerationStatusMonitor();
       return;
     }
-    if (Date.now() - startedAt > 130_000) {
+    if (Date.now() - lastStreamContentChangedAt > 130_000) {
+      assistant.status = 'error';
+      updateExecutingToolStatus(assistant, 'failed');
+      window.$message?.warning('长时间未收到回复，请重新加载会话确认生成结果。');
       stopGenerationStatusMonitor();
       return;
     }
@@ -177,28 +176,21 @@ function startGenerationStatusMonitor() {
       return;
     }
 
-    const snapshot = await chatStore.fetchGenerationSnapshot(assistant.generationId || '');
-    if (!snapshot || snapshot.status === 'STREAMING') {
+    if (!assistant.generationId) return;
+    const snapshot = await chatStore.fetchGenerationSnapshot(assistant.generationId);
+    if (assistant !== latestMessage.value || !snapshot || snapshot.status === 'STREAMING') {
       return;
     }
     chatStore.upsertGenerationSnapshot(snapshot);
     const refreshedAssistant = findAssistantMessage(snapshot.generationId);
     if (refreshedAssistant?.status === 'finished') {
-      markExecutingToolsAsSuccess(refreshedAssistant);
+      updateExecutingToolStatus(refreshedAssistant, 'success');
       stopGenerationStatusMonitor();
     } else if (refreshedAssistant?.status === 'error') {
-      markExecutingToolsAsFailed(refreshedAssistant);
+      updateExecutingToolStatus(refreshedAssistant, 'failed');
       stopGenerationStatusMonitor();
     }
   }, 2000);
-}
-
-function markExecutingToolsAsSuccess(assistant: Api.Chat.Message) {
-  updateExecutingToolStatus(assistant, 'success');
-}
-
-function markExecutingToolsAsFailed(assistant: Api.Chat.Message) {
-  updateExecutingToolStatus(assistant, 'failed');
 }
 
 function updateExecutingToolStatus(assistant: Api.Chat.Message, status: Api.Chat.AgentToolEvent['status']) {
@@ -259,50 +251,65 @@ function handleToolCallPayload(assistant: Api.Chat.Message, payload: Record<stri
   }
 }
 
-watch(wsData, val => {
-  if (!val) return;
-
-  let payload: Record<string, any>;
-
-  try {
-    payload = JSON.parse(val);
-  } catch {
-    return;
+function matchesCurrentAnswer(assistant: Api.Chat.Message, payload: Record<string, any>) {
+  if (!isSending.value) return false;
+  if (payload.conversationId && chatStore.conversationId && payload.conversationId !== chatStore.conversationId) {
+    return false;
   }
+  if (assistant.generationId) return assistant.generationId === payload.generationId;
 
-  const assistant = findAssistantMessage(payload.generationId);
+  // 只有首个 start 能认领待答占位。服务端在生成前拒绝请求时，错误帧还没有任务编号。
+  if (payload.type === 'start') return Boolean(payload.generationId);
+  return !payload.generationId && Boolean(payload.error || Number(payload.code) >= 400);
+}
 
-  if (!assistant) return;
+watch(
+  wsData,
+  val => {
+    if (!val) return;
 
-  if (payload.type === 'start') {
-    handleStartPayload(assistant, payload);
-    return;
-  }
+    let payload: Record<string, any>;
 
-  if (payload.type === 'completion') {
-    handleCompletionPayload(assistant, payload);
-    return;
-  }
+    try {
+      payload = JSON.parse(val.data);
+    } catch {
+      return;
+    }
 
-  if (payload.type === 'tool_call') {
-    handleToolCallPayload(assistant, payload);
-    return;
-  }
+    const assistant = latestMessage.value;
+    if (!payload || !matchesCurrentAnswer(assistant, payload)) return;
+    if (payload.type === 'start') {
+      if (payload.conversationId) chatStore.conversationId = payload.conversationId;
+      handleStartPayload(assistant, payload);
+      return;
+    }
 
-  if (payload.type === 'stop') {
-    handleStopPayload(assistant);
-    return;
-  }
+    if (payload.type === 'completion') {
+      handleCompletionPayload(assistant, payload);
+      return;
+    }
 
-  if (payload.error || Number(payload.code) >= 400) {
-    handleErrorPayload(assistant, payload);
-    return;
-  }
+    if (payload.type === 'tool_call') {
+      handleToolCallPayload(assistant, payload);
+      return;
+    }
 
-  if (payload.chunk) {
-    handleChunkPayload(assistant, payload);
-  }
-});
+    if (payload.type === 'stop') {
+      handleStopPayload(assistant);
+      return;
+    }
+
+    if (payload.error || Number(payload.code) >= 400) {
+      handleErrorPayload(assistant, payload);
+      return;
+    }
+
+    if (payload.chunk) {
+      handleChunkPayload(assistant, payload);
+    }
+  },
+  { flush: 'sync' }
+);
 
 const handleSend = async () => {
   if (isRateLimited.value) {
@@ -310,25 +317,27 @@ const handleSend = async () => {
     return;
   }
 
+  if (sendDisabled.value) return;
   if (isSending.value) {
+    const target = latestMessage.value;
     const { error, data: tokenData } = await request<Api.Chat.Token>({
       url: 'chat/websocket-token'
     });
-    if (error) return;
-
-    chatStore.wsSend(
-      JSON.stringify({
-        type: 'stop',
-        generationId: latestMessage.value.generationId,
-        _internal_cmd_token: tokenData.cmdToken
-      })
+    // 取停止令牌期间可能切换会话、收到完成帧或发起新一轮请求。
+    if (error || !tokenData || latestMessage.value !== target || !isSending.value) return;
+    const sent = chatStore.wsSend(
+      JSON.stringify({ type: 'stop', generationId: target.generationId, _internal_cmd_token: tokenData.cmdToken }),
+      false
     );
-
-    list.value[list.value.length - 1].status = 'finished';
-    if (!latestMessage.value.content) list.value.pop();
+    if (sent) {
+      handleStopPayload(target);
+      if (!target.content) list.value.pop();
+    }
     return;
   }
 
+  // 不将离线消息加入跨连接缓冲区。
+  if (!chatStore.wsSend(input.value.message, false)) return;
   list.value.push({
     content: input.value.message,
     role: 'user'
@@ -337,9 +346,9 @@ const handleSend = async () => {
     content: '',
     role: 'assistant',
     status: 'pending',
+    conversationId: chatStore.conversationId,
     toolEvents: []
   });
-  chatStore.wsSend(input.value.message);
   input.value.message = '';
   startGenerationStatusMonitor();
 };
@@ -360,7 +369,7 @@ const insertNewline = () => {
 };
 
 const handShortcut = (e: KeyboardEvent) => {
-  if (e.key === 'Enter') {
+  if (!e.isComposing && e.key === 'Enter') {
     e.preventDefault();
 
     if (!e.shiftKey && !e.ctrlKey) {
@@ -385,6 +394,7 @@ onUnmounted(() => {
       <textarea
         ref="inputRef"
         v-model.trim="input.message"
+        :disabled="chatStore.archived"
         placeholder="给 派聪明 发送消息，Enter 发送，Shift+Enter 换行"
         class="max-h-32 min-h-6 w-full flex-1 resize-none border-none bg-transparent py-1 text-14px color-#333 caret-[rgb(var(--primary-color))] outline-none placeholder:text-#bbb dark:color-#e1e1e1 dark:placeholder:text-#555"
         @keydown="handShortcut"

@@ -5,6 +5,7 @@ import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.DocumentVectorRepository;
 import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
+import com.yizhaoqi.smartpai.service.DocumentService;
 import com.yizhaoqi.smartpai.service.ElasticsearchService;
 import com.yizhaoqi.smartpai.service.ParseService;
 import com.yizhaoqi.smartpai.service.VectorizationService;
@@ -30,15 +31,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class BootstrapKnowledgeInitializerTest {
+
+    @Mock
+    private DocumentService documentService;
 
     @Mock
     private ParseService parseService;
@@ -68,6 +70,37 @@ class BootstrapKnowledgeInitializerTest {
     Path tempDir;
 
     @Test
+    void doesNotDeleteAnUnmarkedUploadWithTheSameName() throws Exception {
+        configureInitializer(createPdfLikeFile("paismart.pdf", "new"));
+        mockAdminUser(1L, "admin");
+        FileUpload unmarked = new FileUpload();
+        unmarked.setUserId("1");
+        unmarked.setFileName("paismart.pdf");
+        unmarked.setFileMd5("a".repeat(32));
+        when(fileUploadRepository.findByUserIdAndFileNameOrderByCreatedAtDesc("1", "paismart.pdf"))
+                .thenReturn(List.of(unmarked));
+        initializer.run();
+        verify(documentService, never()).cleanupBootstrapDocument(unmarked.getFileMd5(), "1");
+    }
+
+    @Test
+    void doesNotOverwriteAnotherPrivateUploadWithTheSameDigest() throws Exception {
+        Path pdf = createPdfLikeFile("paismart.pdf", "current");
+        String digest = md5For(pdf);
+        configureInitializer(pdf);
+        mockAdminUser(1L, "admin");
+        FileUpload privateFile = new FileUpload();
+        privateFile.setFileName("private.pdf");
+        privateFile.setFileMd5(digest);
+        privateFile.setUserId("1");
+        when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(digest, "1"))
+                .thenReturn(Optional.of(privateFile));
+        initializer.run();
+        verify(documentService, never()).cleanupBootstrapDocument(digest, "1");
+        verify(fileUploadRepository, never()).save(any(FileUpload.class));
+    }
+
+    @Test
     void shouldSkipWhenBootstrapDocumentAlreadyReady() throws Exception {
         Path pdfPath = createPdfLikeFile("paismart.pdf", "paismart ready");
         String fileMd5 = md5For(pdfPath);
@@ -87,9 +120,9 @@ class BootstrapKnowledgeInitializerTest {
         when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, "1"))
                 .thenReturn(Optional.of(existingFile));
         when(fileUploadRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(1L);
-        when(documentVectorRepository.countByFileMd5(fileMd5)).thenReturn(2L);
-        when(documentVectorRepository.countByFileMd5AndPageNumberIsNotNull(fileMd5)).thenReturn(2L);
-        when(elasticsearchService.countByFileMd5(fileMd5)).thenReturn(2L);
+        when(documentVectorRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(2L);
+        when(documentVectorRepository.countByFileMd5AndUserIdAndPageNumberIsNotNull(fileMd5, "1")).thenReturn(2L);
+        when(elasticsearchService.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(2L);
 
         initializer.run();
 
@@ -110,12 +143,6 @@ class BootstrapKnowledgeInitializerTest {
                 .thenReturn(Collections.emptyList());
         when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, "1"))
                 .thenReturn(Optional.empty());
-        when(fileUploadRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(0L);
-        when(documentVectorRepository.countByFileMd5(fileMd5)).thenReturn(0L);
-        when(documentVectorRepository.countByFileMd5AndPageNumberIsNotNull(fileMd5)).thenReturn(0L);
-        when(elasticsearchService.countByFileMd5(fileMd5)).thenReturn(0L);
-        doNothing().when(vectorizationService).vectorize(fileMd5, "1", "default", true, "system-bootstrap");
-        when(minioClient.putObject(any(PutObjectArgs.class))).thenReturn(null);
 
         initializer.run();
 
@@ -164,9 +191,9 @@ class BootstrapKnowledgeInitializerTest {
         when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, "1"))
                 .thenReturn(Optional.of(newest));
         when(fileUploadRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(1L);
-        when(documentVectorRepository.countByFileMd5(fileMd5)).thenReturn(2L);
-        when(documentVectorRepository.countByFileMd5AndPageNumberIsNotNull(fileMd5)).thenReturn(2L);
-        when(elasticsearchService.countByFileMd5(fileMd5)).thenReturn(2L);
+        when(documentVectorRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(2L);
+        when(documentVectorRepository.countByFileMd5AndUserIdAndPageNumberIsNotNull(fileMd5, "1")).thenReturn(2L);
+        when(elasticsearchService.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(2L);
 
         initializer.run();
 

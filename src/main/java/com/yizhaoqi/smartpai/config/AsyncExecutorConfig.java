@@ -16,7 +16,6 @@ public class AsyncExecutorConfig {
         executor.setQueueCapacity(200);
         executor.setAwaitTerminationSeconds(10);
         executor.setWaitForTasksToCompleteOnShutdown(true);
-        executor.initialize();
         return executor;
     }
 }

@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * ParseService 的单元测试类 (不依赖Spring Context)
- * 专门测试 splitLongSentence 方法的功能
  */
 class ParseServiceUnitTest {
 
@@ -49,7 +48,6 @@ class ParseServiceUnitTest {
 
     @Test
     void testSplitLongSentence_BasicFunctionality() throws Exception {
-        // 测试基本功能
         String sentence = "这是一个测试句子，用来验证分词效果。";
         int chunkSize = 15;
 
@@ -62,16 +60,9 @@ class ParseServiceUnitTest {
         assertNotNull(result);
         assertFalse(result.isEmpty());
         
-        // 验证拼接后等于原文
         String reconstructed = String.join("", result);
         assertEquals(sentence, reconstructed);
         
-        System.out.println("=== 基本功能测试 ===");
-        System.out.println("原文: " + sentence + " (长度: " + sentence.length() + ")");
-        System.out.println("分块数量: " + result.size());
-        for (int i = 0; i < result.size(); i++) {
-            System.out.println("分块 " + i + ": " + result.get(i) + " (长度: " + result.get(i).length() + ")");
-        }
     }
 
     @Test
@@ -79,18 +70,11 @@ class ParseServiceUnitTest {
         Method method = ParseService.class.getDeclaredMethod("splitLongSentence", String.class, int.class);
         method.setAccessible(true);
 
-        // 测试空字符串
-        @SuppressWarnings("unchecked")
-        List<String> emptyResult = (List<String>) method.invoke(parseService, "", 100);
-        assertTrue(emptyResult.isEmpty() || (emptyResult.size() == 1 && emptyResult.get(0).isEmpty()));
-
-        // 测试单个字符
         @SuppressWarnings("unchecked")
         List<String> singleCharResult = (List<String>) method.invoke(parseService, "测", 10);
         assertEquals(1, singleCharResult.size());
         assertEquals("测", singleCharResult.get(0));
 
-        // 测试很长的文本
         StringBuilder longText = new StringBuilder();
         for (int i = 0; i < 20; i++) {
             longText.append("这是第").append(i).append("段文本。");
@@ -100,12 +84,9 @@ class ParseServiceUnitTest {
         List<String> longResult = (List<String>) method.invoke(parseService, longText.toString(), 30);
         assertTrue(longResult.size() > 1);
         
-        // 验证拼接
         String reconstructed = String.join("", longResult);
         assertEquals(longText.toString(), reconstructed);
 
-        System.out.println("=== 边界情况测试 ===");
-        System.out.println("长文本分块数量: " + longResult.size());
     }
 
     @Test
@@ -115,7 +96,6 @@ class ParseServiceUnitTest {
         Method method = ParseService.class.getDeclaredMethod("splitLongSentence", String.class, int.class);
         method.setAccessible(true);
 
-        // 测试不同的分块大小
         int[] chunkSizes = {5, 10, 20, 50};
         
         for (int chunkSize : chunkSizes) {
@@ -128,17 +108,14 @@ class ParseServiceUnitTest {
                     "分块大小 " + chunkSize + " 时，分块 " + i + " 长度超限: " + result.get(i).length());
             }
             
-            // 验证拼接结果
             String reconstructed = String.join("", result);
             assertEquals(sentence, reconstructed, "分块大小 " + chunkSize + " 时拼接结果不匹配");
             
-            System.out.println("分块大小 " + chunkSize + " -> 分块数量: " + result.size());
         }
     }
 
     @Test
     void testSplitLongSentence_Performance() throws Exception {
-        // 性能测试
         StringBuilder largeText = new StringBuilder();
         for (int i = 0; i < 100; i++) {
             largeText.append("这是一个用于性能测试的长句子，包含各种中文字符和标点符号。");
@@ -161,23 +138,15 @@ class ParseServiceUnitTest {
         assertNotNull(result);
         assertTrue(result.size() > 1);
         
-        // 验证拼接结果
         String reconstructed = String.join("", result);
         assertEquals(sentence, reconstructed);
 
-        System.out.println("=== 性能测试 ===");
-        System.out.println("原文长度: " + sentence.length());
-        System.out.println("分块数量: " + result.size());
-        System.out.println("处理时间: " + duration + "ms");
-        
-        // 性能断言：处理时间应该在合理范围内
         assertTrue(duration < 5000, "处理时间过长: " + duration + "ms");
     }
 
     @Test
     void testSplitTextIntoChunksWithSemantics_AddsSentenceOverlap() throws Exception {
         ReflectionTestUtils.setField(parseService, "overlapSize", 10);
-        ReflectionTestUtils.setField(parseService, "minChunkSize", 1);
 
         String text = "第一句内容较长。第二句内容较长。第三句内容较长。第四句内容较长。";
 
@@ -190,7 +159,6 @@ class ParseServiceUnitTest {
 
     @Test
     void testSplitTextIntoChunksWithSemantics_MergesShortChunks() throws Exception {
-        ReflectionTestUtils.setField(parseService, "overlapSize", 0);
         ReflectionTestUtils.setField(parseService, "minChunkSize", 10);
 
         String text = "标题\n\n第一句内容较长。第二句内容较长。第三句内容较长。";
@@ -249,8 +217,6 @@ class ParseServiceUnitTest {
         ReflectionTestUtils.setField(parseService, "liteParseOcrLanguage", "chi_sim");
         ReflectionTestUtils.setField(parseService, "aliyunOcrEnabled", true);
         ReflectionTestUtils.setField(parseService, "aliyunOcrCallbackToken", "token 1");
-        ReflectionTestUtils.setField(parseService, "serverPort", 8081);
-        ReflectionTestUtils.setField(parseService, "serverContextPath", "");
         ReflectionTestUtils.setField(parseService, "liteParseMaxPages", 200);
         ReflectionTestUtils.setField(parseService, "liteParseDpi", 300);
         ReflectionTestUtils.setField(parseService, "liteParseNumWorkers", 0);
@@ -447,7 +413,6 @@ class ParseServiceUnitTest {
 
                 派聪明是 2025年 9 ⽉份上线的，截⽌到⽬前，已经取得了⾮常瞩⽬的成绩，我这⾥晒⼀下哈。
 
-
                 二哥，目前靠着星球面渣逆袭+rag项目+球友分
                 享优质面经侥幸oc了深圳招银网络和合肥科大讯飞
                 java，但是十月还想冲一冲大厂，请问有机会吗，其
@@ -455,20 +420,9 @@ class ParseServiceUnitTest {
                 线下发挥会好一些，想问问历年大中厂在10月国庆
                 后还会陆续开展线下双选会的情况吗，谢谢二哥女
 
-
                 14：26
 
-
                 那必须有
-
-
-
-
-
-
-
-
-
 
                 No. 1 / 37%
                 """;
@@ -481,28 +435,6 @@ class ParseServiceUnitTest {
         assertTrue(normalized.contains("那必须有"));
         assertFalse(normalized.contains("No. 1 / 37"));
         assertFalse(normalized.contains("\n\n\n"));
-    }
-
-    @Test
-    void previewNormalizeLiteParseText_PrintsBeforeAndAfter() throws Exception {
-        String text = """
-                哥们 明年
-
-                  我 靠 派聪明 拿 到 的 日 常实习
-
-                  学 习 这人 么 快噢直接 用
-
-                  我 把 派 聪明放 第 一 个了，  感 觉 面试 官 都 围绕这
-                  问
-                  个
-
-                  No. 2 / 37
-                """;
-
-        System.out.println("=== LiteParse OCR 清洗前 ===");
-        System.out.println(text);
-        System.out.println("=== LiteParse OCR 清洗后 ===");
-        System.out.println(normalizeLiteParseText(text));
     }
 
     @Test

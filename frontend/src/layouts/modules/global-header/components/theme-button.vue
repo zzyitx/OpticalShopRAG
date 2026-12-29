@@ -16,5 +16,3 @@ const appStore = useAppStore();
     @click="appStore.openThemeDrawer"
   />
 </template>
-
-<style scoped></style>

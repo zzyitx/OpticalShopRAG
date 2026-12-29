@@ -38,7 +38,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
    */
   const authRouteMode = ref(import.meta.env.VITE_AUTH_ROUTE_MODE);
 
-  /** Home route key */
   const routeHome = ref(import.meta.env.VITE_ROUTE_HOME);
 
   /**
@@ -50,7 +49,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     routeHome.value = routeKey;
   }
 
-  /** constant routes */
   const constantRoutes = shallowRef<ElegantConstRoute[]>([]);
 
   function addConstantRoutes(routes: ElegantConstRoute[]) {
@@ -63,7 +61,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     constantRoutes.value = Array.from(constantRoutesMap.values());
   }
 
-  /** auth routes */
   const authRoutes = shallowRef<ElegantConstRoute[]>([]);
 
   function addAuthRoutes(routes: ElegantConstRoute[]) {
@@ -78,7 +75,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
 
   const removeRouteFns: (() => void)[] = [];
 
-  /** Global menus */
   const menus = ref<App.Global.Menu[]>([]);
   const searchMenus = computed(() => transformMenuToSearchMenus(menus.value));
 
@@ -87,12 +83,10 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     menus.value = getGlobalMenusByAuthRoutes(routes);
   }
 
-  /** Update global menus by locale */
   function updateGlobalMenusByLocale() {
     menus.value = updateLocaleOfGlobalMenus(menus.value);
   }
 
-  /** Cache routes */
   const cacheRoutes = ref<RouteKey[]>([]);
 
   /**
@@ -127,10 +121,8 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     excludeCacheRoutes.value = [];
   }
 
-  /** Global breadcrumbs */
   const breadcrumbs = computed(() => getBreadcrumbsByRoute(router.currentRoute.value, menus.value));
 
-  /** Reset store */
   async function resetStore() {
     const routeStore = useRouteStore();
 
@@ -142,13 +134,11 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     await initConstantRoute();
   }
 
-  /** Reset vue routes */
   function resetVueRoutes() {
     removeRouteFns.forEach(fn => fn());
     removeRouteFns.length = 0;
   }
 
-  /** init constant route */
   async function initConstantRoute() {
     if (isInitConstantRoute.value) return;
 
@@ -174,7 +164,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     tabStore.initHomeTab();
   }
 
-  /** Init auth route */
   async function initAuthRoute() {
     // check if user info is initialized
     if (!authStore.userInfo.id) {
@@ -190,7 +179,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     tabStore.initHomeTab();
   }
 
-  /** Init static auth route */
   function initStaticAuthRoute() {
     const { authRoutes: staticAuthRoutes } = createStaticRoutes();
 
@@ -207,7 +195,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     setIsInitAuthRoute(true);
   }
 
-  /** Init dynamic auth route */
   async function initDynamicAuthRoute() {
     const { data, error } = await fetchGetUserRoutes();
 
@@ -229,7 +216,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     }
   }
 
-  /** handle constant and auth routes */
   function handleConstantAndAuthRoutes() {
     const allRoutes = [...constantRoutes.value, ...authRoutes.value];
 
@@ -321,10 +307,6 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     await authStore.initUserInfo();
   }
 
-  async function onRouteSwitchWhenNotLoggedIn() {
-    // some global init logic if it does not need to be logged in
-  }
-
   return {
     resetStore,
     routeHome,
@@ -339,10 +321,8 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     isInitConstantRoute,
     initAuthRoute,
     isInitAuthRoute,
-    setIsInitAuthRoute,
     getIsAuthRouteExist,
     getSelectedMenuKeyPath,
-    onRouteSwitchWhenLoggedIn,
-    onRouteSwitchWhenNotLoggedIn
+    onRouteSwitchWhenLoggedIn
   };
 });

@@ -42,7 +42,6 @@ function handleClose() {
   }, 200);
 }
 
-/** key up */
 function handleUp() {
   const { length } = resultOptions.value;
   if (length === 0) return;
@@ -55,7 +54,6 @@ function handleUp() {
   activePath.value = resultOptions.value[activeIndex].routePath;
 }
 
-/** key down */
 function handleDown() {
   const { length } = resultOptions.value;
   if (length === 0) return;
@@ -72,7 +70,6 @@ function getActivePathIndex() {
   return resultOptions.value.findIndex(item => item.routePath === activePath.value);
 }
 
-/** key enter */
 function handleEnter() {
   if (resultOptions.value?.length === 0 || activePath.value === '') return;
   handleClose();
@@ -119,5 +116,3 @@ registerShortcut();
     </template>
   </NModal>
 </template>
-
-<style lang="scss" scoped></style>

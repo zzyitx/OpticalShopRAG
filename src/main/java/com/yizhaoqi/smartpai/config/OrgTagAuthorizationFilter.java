@@ -55,7 +55,6 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
             String path = request.getRequestURI();
             
             // 需要用户ID但不需要资源权限检查的API路径
-            // 这些API只需要用户身份验证，不需要对特定资源进行权限检查
             // 控制器方法通过@RequestAttribute("userId")获取用户ID
             if (path.matches(".*/upload/chunk.*") ||
                 path.matches(".*/upload/merge.*") ||
@@ -111,31 +110,17 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
                 filterChain.doFilter(request, response);
                 return;
             }
-            
-            boolean isChunkUpload = path.matches(".*/upload/chunk.*");
-            logger.debug("请求路径: {}, 是否为分片上传: {}", path, isChunkUpload);
-            
-            // 获取路径中的资源ID
+
             String resourceId = extractResourceIdFromPath(request);
             
-            // 如果URL不含资源ID，直接放行
             if (resourceId == null) {
                 logger.debug("未找到资源ID，直接放行");
                 filterChain.doFilter(request, response);
                 return;
             }
             
-            // 获取资源的组织标签
             ResourceInfo resourceInfo = getResourceInfo(resourceId);
-            
-            // 如果是分片上传并且资源未找到(首次上传)，允许请求通过
-            if (isChunkUpload && resourceInfo == null) {
-                logger.debug("分片上传 - 首次上传文件(无记录)，放行请求: {}", resourceId);
-                filterChain.doFilter(request, response);
-                return;
-            }
-            
-            // 如果资源未找到，返回404
+
             if (resourceInfo == null) {
                 logger.debug("资源未找到，返回404: {}", resourceId);
                 response.setStatus(HttpServletResponse.SC_NOT_FOUND);
@@ -154,7 +139,6 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
                 return;
             }
             
-            // 从请求头获取token
             String token = extractToken(request);
             if (token == null) {
                 logger.debug("未找到Token，返回401");
@@ -162,7 +146,6 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
                 return;
             }
             
-            // 获取用户名和角色
             String username = jwtUtils.extractUsernameFromToken(token);
             String role = jwtUtils.extractRoleFromToken(token);
             
@@ -188,7 +171,6 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
                 return;
             }
             
-            // 获取用户的组织标签
             String userOrgTags = jwtUtils.extractOrgTagsFromToken(token);
             if (userOrgTags == null || userOrgTags.isEmpty()) {
                 logger.debug("用户没有组织标签，拒绝访问");
@@ -196,7 +178,6 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
                 return;
             }
             
-            // 检查用户是否有权限访问该资源
             if (isUserAuthorized(userOrgTags, resourceOrgTag)) {
                 logger.debug("用户有访问权限，放行请求");
                 filterChain.doFilter(request, response);
@@ -210,14 +191,10 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
         }
     }
     
-    /**
-     * 从路径中提取资源ID
-     */
     private String extractResourceIdFromPath(HttpServletRequest request) {
         String path = request.getRequestURI();
         logger.debug("提取资源ID，请求路径: {}", path);
         
-        // 提取不同类型资源的ID
         // 1. 文件资源: /api/v1/files/{fileMd5}
         if (path.matches(".*/files/[^/]+.*")) {
             String fileId = path.replaceAll(".*/files/([^/]+).*", "$1");
@@ -238,14 +215,7 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
             logger.debug("检测到文档资源请求，提取ID: {}", docId);
             return docId;
         }
-        
-        // 4. 上传分片: /api/v1/upload/chunk
-        if (path.matches(".*/upload/chunk.*")) {
-            String fileMd5 = request.getHeader("X-File-MD5");
-            logger.debug("检测到分片上传请求，从请求头提取文件MD5: {}", fileMd5);
-            return fileMd5;
-        }
-        
+
         // 5. 知识库资源: /api/v1/knowledge/{resourceId}
         if (path.matches(".*/knowledge/[^/]+.*")) {
             String knowledgeId = path.replaceAll(".*/knowledge/([^/]+).*", "$1");
@@ -262,14 +232,9 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
      * 实际项目中应该根据不同资源类型查询对应的数据库表
      */
     private ResourceInfo getResourceInfo(String resourceId) {
-        if (resourceId == null) {
-            logger.debug("资源ID为空，无法获取资源信息");
-            return null;
-        }
         
         logger.debug("尝试获取资源信息，资源ID: {}", resourceId);
         
-        // 尝试从文件上传表中获取资源信息
         Optional<FileUpload> fileUpload = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(resourceId);
         if (fileUpload.isPresent()) {
             FileUpload file = fileUpload.get();
@@ -284,25 +249,11 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
         } else {
             logger.debug("在文件上传表中未找到资源 => 资源ID: {}", resourceId);
         }
-        
-        // TODO: 如果需要支持其他类型的资源，可以在这里添加查询逻辑
-        
-        // 如果未找到资源，返回null
+
         logger.debug("未找到任何资源信息 => 资源ID: {}", resourceId);
         return null;
     }
-    
-    /**
-     * 检查资源是否为公开资源
-     */
-    private boolean isPublicResource(String resourceId) {
-        ResourceInfo resourceInfo = getResourceInfo(resourceId);
-        return resourceInfo != null && resourceInfo.isPublic();
-    }
-    
-    /**
-     * 从请求头中提取 JWT Token
-     */
+
     private String extractToken(HttpServletRequest request) {
         String bearerToken = request.getHeader("Authorization");
         if (bearerToken != null && bearerToken.startsWith("Bearer ")) {
@@ -311,15 +262,10 @@ public class OrgTagAuthorizationFilter extends OncePerRequestFilter {
         return null;
     }
     
-    /**
-     * 检查用户是否有权限访问该资源
-     */
     private boolean isUserAuthorized(String userOrgTags, String resourceOrgTag) {
-        // 将用户的组织标签字符串转换为集合
         Set<String> userTags = Arrays.stream(userOrgTags.split(","))
                 .collect(Collectors.toSet());
         
-        // 检查用户的组织标签是否包含资源的组织标签
         return userTags.contains(resourceOrgTag);
     }
     

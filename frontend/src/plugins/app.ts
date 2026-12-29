@@ -1,14 +1,6 @@
 import { h } from 'vue';
-import type { App } from 'vue';
 import { NButton } from 'naive-ui';
 import { $t } from '@/locales';
-
-export function setupAppErrorHandle(app: App) {
-  app.config.errorHandler = (err, vm, info) => {
-    // eslint-disable-next-line no-console
-    console.error(err, vm, info);
-  };
-}
 
 export function setupAppVersionNotification() {
   // Update check interval in milliseconds
@@ -25,14 +17,12 @@ export function setupAppVersionNotification() {
 
     const buildTime = await getHtmlBuildTime();
 
-    // If build time hasn't changed, no update is needed
     if (buildTime === BUILD_TIME) {
       return;
     }
 
     isShow = true;
 
-    // Show update notification
     const n = window.$notification?.create({
       title: $t('system.updateTitle'),
       content: $t('system.updateContent'),
@@ -75,7 +65,6 @@ export function setupAppVersionNotification() {
 
   // If updates should be checked, set up the visibility change listener and start the update interval
   if (!isShow && document.visibilityState === 'visible') {
-    // Check for updates when the document is visible
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         checkForUpdates();
@@ -83,7 +72,6 @@ export function setupAppVersionNotification() {
       }
     });
 
-    // Start the update interval
     startUpdateInterval();
   }
 }

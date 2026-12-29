@@ -20,7 +20,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -55,7 +54,6 @@ class StoreInventoryControllerTest {
 
     @Test
     void shouldPassStockFiltersAndKeepArrayResponse() {
-        when(inventoryService.listStocks(any(StoreInventoryService.StockListQuery.class))).thenReturn(List.of());
 
         ResponseEntity<?> response = controller.listStocks(
                 "FRAME-A123",
@@ -78,7 +76,6 @@ class StoreInventoryControllerTest {
 
     @Test
     void shouldPassInboundOrderFilters() {
-        when(inventoryService.listInbounds(any(StoreInventoryService.InboundOrderListQuery.class))).thenReturn(List.of());
         LocalDate startDate = LocalDate.of(2026, 6, 1);
         LocalDate endDate = LocalDate.of(2026, 6, 30);
 
@@ -96,7 +93,6 @@ class StoreInventoryControllerTest {
 
     @Test
     void shouldPassOutboundOrderFilters() {
-        when(inventoryService.listOutbounds(any(StoreInventoryService.OutboundOrderListQuery.class))).thenReturn(List.of());
         LocalDate startDate = LocalDate.of(2026, 6, 1);
         LocalDate endDate = LocalDate.of(2026, 6, 30);
 
@@ -114,7 +110,6 @@ class StoreInventoryControllerTest {
 
     @Test
     void shouldPassLedgerFilters() {
-        when(inventoryService.listLedgers(any(StoreInventoryService.LedgerListQuery.class))).thenReturn(List.of());
         LocalDate startDate = LocalDate.of(2026, 6, 1);
         LocalDate endDate = LocalDate.of(2026, 6, 30);
 

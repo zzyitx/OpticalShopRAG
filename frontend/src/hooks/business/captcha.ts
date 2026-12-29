@@ -48,7 +48,6 @@ export function useCaptcha() {
 
     startLoading();
 
-    // request
     await new Promise(resolve => {
       setTimeout(resolve, 500);
     });

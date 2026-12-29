@@ -14,5 +14,3 @@ defineOptions({
     </Simplebar>
   </div>
 </template>
-
-<style scoped></style>

@@ -25,5 +25,3 @@ const { selectedKey } = useMenu();
     />
   </Teleport>
 </template>
-
-<style scoped></style>

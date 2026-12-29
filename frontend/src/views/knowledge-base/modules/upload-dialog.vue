@@ -60,7 +60,6 @@ async function handleSubmit() {
 }
 
 async function presetSingleOrgForUser() {
-  singleOrgOnly.value = false;
   const { error, data } = await request<Api.OrgTag.Mine>({ url: '/users/org-tags' });
   if (error || !visible.value) return;
 
@@ -106,7 +105,6 @@ function onUpdate(option: unknown) {
     :show-icon="false"
     :mask-closable="false"
     class="w-500px!"
-    @positive-click="handleSubmit"
   >
     <NForm ref="formRef" :model="model" :rules="rules" label-placement="left" :label-width="100" mt-10>
       <NFormItem v-if="authStore.isAdmin" label="组织标签" path="orgTag">
@@ -158,5 +156,3 @@ function onUpdate(option: unknown) {
     </template>
   </NModal>
 </template>
-
-<style scoped></style>

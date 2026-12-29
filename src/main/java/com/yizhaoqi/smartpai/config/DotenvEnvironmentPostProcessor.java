@@ -39,13 +39,9 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
             return;
         }
 
-        applyActiveProfiles(environment, properties);
-
+        // 仅提供低优先级属性源，交给 Spring 按优先级选择环境。直接激活会将 dev 叠加到显式 prod。
         SystemEnvironmentPropertySource propertySource = new SystemEnvironmentPropertySource(PROPERTY_SOURCE_NAME, properties);
         MutablePropertySources propertySources = environment.getPropertySources();
-        if (propertySources.contains(PROPERTY_SOURCE_NAME)) {
-            propertySources.remove(PROPERTY_SOURCE_NAME);
-        }
 
         if (propertySources.contains(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)) {
             propertySources.addAfter(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, propertySource);
@@ -77,9 +73,6 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
 
                 String key = line.substring(0, separatorIndex).trim();
                 String value = line.substring(separatorIndex + 1).trim();
-                if (key.isEmpty()) {
-                    continue;
-                }
 
                 properties.put(key, unquote(value));
             }
@@ -87,19 +80,6 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
             // Ignore malformed or unreadable .env files and continue with normal environment resolution.
         }
         return properties;
-    }
-
-    private void applyActiveProfiles(ConfigurableEnvironment environment, Map<String, Object> properties) {
-        Object rawProfiles = properties.get("SPRING_PROFILES_ACTIVE");
-        if (!(rawProfiles instanceof String profilesValue) || profilesValue.isBlank()) {
-            return;
-        }
-
-        String[] profiles = profilesValue.split(",");
-        for (int i = 0; i < profiles.length; i++) {
-            profiles[i] = profiles[i].trim();
-        }
-        environment.setActiveProfiles(profiles);
     }
 
     private String unquote(String value) {

@@ -11,6 +11,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.util.retry.Retry;
@@ -22,7 +24,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-// 嵌入向量生成客户端
 @Component
 public class EmbeddingClient {
 
@@ -57,23 +58,14 @@ public class EmbeddingClient {
                 provider.provider(), provider.model(), batchSize, provider.dimension(), provider.apiBaseUrl());
     }
 
-    /**
-     * 调用通义千问 API 生成向量
-     * @param texts 输入文本列表
-     * @return 对应的向量列表
-     */
-    public List<float[]> embed(List<String> texts) {
-        return embedWithUsage(texts, "system", UsageType.UPLOAD).vectors();
-    }
-
-    public List<float[]> embed(List<String> texts, String requesterId) {
-        return embedWithUsage(texts, requesterId, UsageType.UPLOAD).vectors();
-    }
-
+    // 两个入口都可能由事务内的服务调用；同类方法互调不会再次经过事务代理。
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<float[]> embed(List<String> texts, String requesterId, UsageType usageType) {
         return embedWithUsage(texts, requesterId, usageType).vectors();
     }
 
+    // 挂起文档事务，让首次赠送和每批已使用的额度独立提交，下一批能读到余额且不跨模型调用持有用户锁。
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public EmbeddingUsageResult embedWithUsage(List<String> texts, String requesterId, UsageType usageType) {
         try {
             String normalizedRequesterId = requesterId == null || requesterId.isBlank() ? "unknown" : requesterId;

@@ -81,11 +81,6 @@ public class StoreInventoryService {
     }
 
     @Transactional(readOnly = true)
-    public List<InboundOrderView> listInbounds() {
-        return listInbounds(new InboundOrderListQuery(null, null, null, null, 0, DEFAULT_LIST_SIZE));
-    }
-
-    @Transactional(readOnly = true)
     public List<InboundOrderView> listInbounds(InboundOrderListQuery query) {
         InboundOrderListQuery resolved = query == null
                 ? new InboundOrderListQuery(null, null, null, null, 0, DEFAULT_LIST_SIZE)
@@ -102,11 +97,6 @@ public class StoreInventoryService {
     }
 
     @Transactional(readOnly = true)
-    public List<OutboundOrderView> listOutbounds() {
-        return listOutbounds(new OutboundOrderListQuery(null, null, null, null, 0, DEFAULT_LIST_SIZE));
-    }
-
-    @Transactional(readOnly = true)
     public List<OutboundOrderView> listOutbounds(OutboundOrderListQuery query) {
         OutboundOrderListQuery resolved = query == null
                 ? new OutboundOrderListQuery(null, null, null, null, 0, DEFAULT_LIST_SIZE)
@@ -120,11 +110,6 @@ public class StoreInventoryService {
                 ).stream()
                 .map(this::toOutboundOrderView)
                 .toList();
-    }
-
-    @Transactional(readOnly = true)
-    public List<LedgerView> listLedgers(String productSku) {
-        return listLedgers(new LedgerListQuery(productSku, null, null, null, null, 0, DEFAULT_LIST_SIZE));
     }
 
     @Transactional(readOnly = true)

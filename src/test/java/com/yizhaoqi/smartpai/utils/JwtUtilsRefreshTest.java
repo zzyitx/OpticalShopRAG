@@ -37,10 +37,8 @@ public class JwtUtilsRefreshTest {
 
     @BeforeEach
     void setUp() {
-        // 设置测试用的密钥
         ReflectionTestUtils.setField(jwtUtils, "secretKeyBase64", testSecretKey);
         
-        // 创建测试用户
         testUser = new User();
         testUser.setId(1L);
         testUser.setUsername("testuser");
@@ -65,14 +63,11 @@ public class JwtUtilsRefreshTest {
 
     @Test
     void testGenerateAndValidateToken() {
-        // 生成token
         String token = jwtUtils.generateToken("testuser");
         assertNotNull(token);
 
-        // 验证token
         assertTrue(jwtUtils.validateToken(token));
 
-        // 提取用户名
         String username = jwtUtils.extractUsernameFromToken(token);
         assertEquals("testuser", username);
     }
@@ -100,18 +95,14 @@ public class JwtUtilsRefreshTest {
 
     @Test
     void testRefreshToken() {
-        // 生成原始token
         String originalToken = jwtUtils.generateToken("testuser");
         assertNotNull(originalToken);
 
-        // 刷新token
         String refreshedToken = jwtUtils.refreshToken(originalToken);
         assertNotNull(refreshedToken);
 
-        // 验证刷新后的token
         assertTrue(jwtUtils.validateToken(refreshedToken));
 
-        // 验证用户名仍然正确
         String username = jwtUtils.extractUsernameFromToken(refreshedToken);
         assertEquals("testuser", username);
 
@@ -138,7 +129,6 @@ public class JwtUtilsRefreshTest {
     void testExtractClaimsFromValidToken() {
         String token = jwtUtils.generateToken("testuser");
         
-        // 测试提取各种信息
         String username = jwtUtils.extractUsernameFromToken(token);
         assertEquals("testuser", username);
         

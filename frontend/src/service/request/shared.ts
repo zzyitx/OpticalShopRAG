@@ -23,36 +23,34 @@ export function normalizeBackendMessage(message: string) {
   return backendMessageMap[message] || message;
 }
 
-/** refresh token */
-async function handleRefreshToken() {
+async function handleRefreshToken(session: number) {
   const authStore = useAuthStore();
-  const { resetStore } = authStore;
-
+  const authorization = getAuthorization();
   const rToken = localStg.get('refreshToken') || '';
   const { error, data } = await fetchRefreshToken(rToken);
-  if (!error) {
+  // 用户已退出或换号时，旧续签的成功与失败都不得改变新会话。
+  if (session !== authStore.sessionVersion || rToken !== (localStg.get('refreshToken') || '')) return false;
+  if (authorization !== getAuthorization()) return Boolean(getAuthorization());
+  if (!error && data?.token) {
     authStore.setToken(data.token);
     localStg.set('refreshToken', data.refreshToken);
     return true;
   }
 
-  resetStore();
-
+  await authStore.resetStore();
   return false;
 }
 
-export async function handleExpiredRequest(state: RequestInstanceState) {
-  if (!state.refreshTokenFn) {
-    state.refreshTokenFn = handleRefreshToken();
+export async function handleExpiredRequest(state: RequestInstanceState, session: number) {
+  if (state.refresh?.session !== session) {
+    state.refresh = { session, pending: handleRefreshToken(session) };
   }
-
-  const success = await state.refreshTokenFn;
-
-  setTimeout(() => {
-    state.refreshTokenFn = null;
-  }, 1000);
-
-  return success;
+  const refresh = state.refresh;
+  try {
+    return await refresh.pending;
+  } finally {
+    if (state.refresh === refresh) state.refresh = undefined;
+  }
 }
 
 export function showErrorMsg(state: RequestInstanceState, message: string) {

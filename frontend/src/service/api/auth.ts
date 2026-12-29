@@ -1,11 +1,5 @@
 import { request } from '../request';
 
-/**
- * Login
- *
- * @param username User name
- * @param password Password
- */
 export function fetchLogin(username: string, password: string) {
   return request<Api.Auth.LoginToken>({
     url: '/users/login',
@@ -33,16 +27,10 @@ export function fetchRegister(username: string, password: string, inviteCode?: s
   });
 }
 
-/** Get user info */
 export function fetchGetUserInfo() {
   return request<Api.Auth.UserInfo>({ url: '/users/me' });
 }
 
-/**
- * Refresh token
- *
- * @param refreshToken Refresh token
- */
 export function fetchRefreshToken(refreshToken: string) {
   return request<Api.Auth.LoginToken>({
     url: '/auth/refreshToken',

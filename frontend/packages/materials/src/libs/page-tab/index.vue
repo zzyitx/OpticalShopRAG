@@ -68,5 +68,3 @@ function handleClose() {
     </template>
   </component>
 </template>
-
-<style scoped></style>

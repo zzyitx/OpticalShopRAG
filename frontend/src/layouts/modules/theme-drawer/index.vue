@@ -27,5 +27,3 @@ const appStore = useAppStore();
     </NDrawerContent>
   </NDrawer>
 </template>
-
-<style scoped></style>

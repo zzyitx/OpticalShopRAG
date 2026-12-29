@@ -51,9 +51,9 @@ class UsageBalanceSnapshotTest {
                 entry("2", LLM, CONSUME, 50, 4, 0),
                 entry("2", EMBEDDING, INCREASE, 500, 0, 1)));
 
-        // 迁移后仅余额已恢复；即使某个旧请求计数从零重新累加，也不能覆盖历史流水。
+        // 模拟迟到的缓存回填，已有流水的余额和请求数必须从同一份持久化汇总读取。
         Map<String, String> cache = Map.of(
-                "user:token:llm:1", "1000", "user:token:embedding:1", "490",
+                "user:token:llm:1", "1200", "user:token:embedding:1", "490",
                 "user:token:llm:2", "250", "user:token:embedding:2", "500",
                 "quota:llm:requests:user:2", "1");
         StringRedisTemplate redis = mock(StringRedisTemplate.class);

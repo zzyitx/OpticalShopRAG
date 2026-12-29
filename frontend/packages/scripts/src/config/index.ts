@@ -3,7 +3,6 @@ import { loadConfig } from 'c12';
 import type { CliOption } from '../types';
 
 const defaultOptions: CliOption = {
-  cwd: process.cwd(),
   cleanupDirs: [
     '**/dist',
     '**/package-lock.json',

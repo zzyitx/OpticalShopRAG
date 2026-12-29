@@ -10,8 +10,6 @@ export const themeSchemaRecord: Record<UnionKey.ThemeScheme, App.I18n.I18nKey> =
   auto: 'theme.themeSchema.auto'
 };
 
-export const themeSchemaOptions = transformRecordToOption(themeSchemaRecord);
-
 export const loginModuleRecord: Record<UnionKey.LoginModule, App.I18n.I18nKey> = {
   'pwd-login': 'page.login.pwdLogin.title',
   'code-login': 'page.login.codeLogin.title',
@@ -26,8 +24,6 @@ export const themeLayoutModeRecord: Record<UnionKey.ThemeLayoutMode, App.I18n.I1
   horizontal: 'theme.layoutMode.horizontal',
   'horizontal-mix': 'theme.layoutMode.horizontal-mix'
 };
-
-export const themeLayoutModeOptions = transformRecordToOption(themeLayoutModeRecord);
 
 export const themeScrollModeRecord: Record<UnionKey.ThemeScrollMode, App.I18n.I18nKey> = {
   wrapper: 'theme.scrollMode.wrapper',

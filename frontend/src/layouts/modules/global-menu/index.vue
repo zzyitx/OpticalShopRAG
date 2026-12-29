@@ -33,5 +33,3 @@ const reRenderVertical = computed(() => themeStore.layout.mode === 'vertical' &&
 <template>
   <component :is="activeMenu" :key="reRenderVertical" />
 </template>
-
-<style scoped></style>

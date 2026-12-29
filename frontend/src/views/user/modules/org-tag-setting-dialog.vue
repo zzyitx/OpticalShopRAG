@@ -12,7 +12,6 @@ const props = defineProps<{
 const emit = defineEmits<{ submitted: [] }>();
 
 const visible = defineModel<boolean>('visible', { default: false });
-const loading = ref(false);
 const { formRef, validate, restoreValidation } = useNaiveForm();
 const { defaultRequiredRule } = useFormRules();
 
@@ -46,7 +45,6 @@ function close() {
 
 async function handleSubmit() {
   await validate();
-  loading.value = true;
   model.value.orgTags = Array.from(new Set([...model.value.orgTags, ...privateOrgTag.value]));
   const res = await request({
     method: 'PUT',
@@ -58,7 +56,6 @@ async function handleSubmit() {
     close();
     emit('submitted');
   }
-  loading.value = false;
 }
 
 watch(visible, () => {
@@ -77,7 +74,6 @@ watch(visible, () => {
     :show-icon="false"
     :mask-closable="false"
     class="w-500px!"
-    @positive-click="handleSubmit"
   >
     <NForm ref="formRef" :model="model" :rules="rules" label-placement="left" :label-width="100" mt-10>
       <NFormItem label="用户名" path="username">
@@ -95,5 +91,3 @@ watch(visible, () => {
     </template>
   </NModal>
 </template>
-
-<style scoped></style>

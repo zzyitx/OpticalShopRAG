@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -37,15 +38,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
         try {
-            // 从请求头中提取 JWT Token
             String token = extractToken(request);
             if (token != null) {
                 String newToken = null;
                 String username = null;
                 
-                // 首先检查token是否有效
                 if (jwtUtils.validateToken(token)) {
-                    // Token有效，检查是否需要预刷新
                     if (jwtUtils.shouldRefreshToken(token)) {
                         newToken = jwtUtils.refreshToken(token);
                         if (newToken != null) {
@@ -64,30 +62,33 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     }
                 }
                 
-                // 如果有新token，通过响应头返回给前端
-                if (newToken != null) {
-                    response.setHeader("New-Token", newToken);
-                }
-                
-                // 设置用户认证信息
                 if (username != null && !username.isEmpty()) {
                     UserDetails userDetails = userDetailsService.loadUserByUsername(username);
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                             userDetails, null, userDetails.getAuthorities());
                     authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                     SecurityContextHolder.getContext().setAuthentication(authentication);
+                    // 只有本次请求确认账号仍存在后，才能向客户端交付续签凭证。
+                    if (newToken != null) {
+                        response.setHeader("New-Token", newToken);
+                    }
                 }
             }
-            filterChain.doFilter(request, response); // 继续执行过滤链
-        } catch (Exception e) {
-            // 记录错误日志
-            logger.error("Cannot set user authentication: {}", e);
+        } catch (UsernameNotFoundException e) {
+            SecurityContextHolder.clearContext();
+            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "用户已失效");
+            return;
+        } catch (RuntimeException e) {
+            SecurityContextHolder.clearContext();
+            logger.error("加载用户身份失败", e);
+            response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "用户身份加载失败");
+            return;
         }
+
+        // 下游异常交给原有业务异常处理链，不能被认证过滤器拦截后返回空的成功响应。
+        filterChain.doFilter(request, response);
     }
 
-    /**
-     * 从请求头中提取 JWT Token。
-     */
     private String extractToken(HttpServletRequest request) {
         String bearerToken = request.getHeader("Authorization");
         if (bearerToken != null && bearerToken.startsWith("Bearer ")) {

@@ -22,7 +22,7 @@ class ChatKnowledgeCitationTest {
     @Test
     void multipleSearchesKeepModelLabelsAndPreviewEvidenceInSync() {
         ChatGenerationStateService state = mock(ChatGenerationStateService.class);
-        ChatHandler chat = new ChatHandler(null, search, null, null, null, state,
+        ChatHandler chat = new ChatHandler(null, null, null, null, state,
                 mock(ChatSessionRegistry.class), tools, null, null);
         when(search.searchWithPermission("甲", "user", 5)).thenReturn(List.of(page("A", 1)));
         when(search.searchWithPermission("乙", "user", 5)).thenReturn(List.of(page("B", 2), page("B", 1)));

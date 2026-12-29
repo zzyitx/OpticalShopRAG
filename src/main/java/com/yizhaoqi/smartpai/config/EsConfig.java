@@ -18,8 +18,6 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.json.jackson.JacksonJsonpMapper;
 import co.elastic.clients.transport.rest_client.RestClientTransport;
 
-
-// Elasticsearch客户端配置类
 @Configuration
 public class EsConfig {
 
@@ -43,10 +41,8 @@ public class EsConfig {
 
     @Bean
     public ElasticsearchClient elasticsearchClient() {
-        // 创建低级客户端
         RestClientBuilder builder = RestClient.builder(new HttpHost(host, port, scheme));
 
-        // 设置基本认证
         if (username != null && !username.isEmpty()) {
             BasicCredentialsProvider credsProvider = new BasicCredentialsProvider();
             credsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(username, password));
@@ -69,12 +65,10 @@ public class EsConfig {
 
         RestClient restClient = builder.build();
 
-        // 创建传输层
         ElasticsearchTransport transport = new RestClientTransport(
                 restClient, new JacksonJsonpMapper()
         );
 
-        // 返回高级客户端
         return new ElasticsearchClient(transport);
     }
 }

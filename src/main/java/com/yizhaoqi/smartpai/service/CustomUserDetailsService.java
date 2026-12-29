@@ -23,16 +23,11 @@ public class CustomUserDetailsService implements UserDetailsService {
     @Autowired
     private UserRepository userRepository; // 用于访问用户数据
 
-    /**
-     * 根据用户名加载用户详细信息。
-     */
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
-        // 从数据库中查找用户
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new UsernameNotFoundException("User not found"));
 
-        // 返回 Spring Security 所需的 UserDetails 对象
         return new org.springframework.security.core.userdetails.User(
                 user.getUsername(),
                 user.getPassword(),

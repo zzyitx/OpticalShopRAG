@@ -150,7 +150,6 @@ function removeFocus() {
   (document.activeElement as HTMLElement)?.blur();
 }
 
-// watch
 watch(
   () => route.fullPath,
   () => {
@@ -164,7 +163,6 @@ watch(
   }
 );
 
-// init
 init();
 </script>
 
@@ -210,5 +208,3 @@ init();
     @update:visible="handleDropdownVisible"
   />
 </template>
-
-<style scoped></style>

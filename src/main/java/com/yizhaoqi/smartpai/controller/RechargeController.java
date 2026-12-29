@@ -1,5 +1,6 @@
 package com.yizhaoqi.smartpai.controller;
 
+import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.RechargeOrder;
 import com.yizhaoqi.smartpai.model.RechargeOrder.OrderStatus;
 import com.yizhaoqi.smartpai.service.RechargeService;
@@ -51,7 +52,7 @@ public class RechargeController {
         } catch (Exception e) {
             log.error("获取充值套餐列表失败", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("code", 500, "message", "获取充值套餐列表失败：" + e.getMessage()));
+                    .body(Map.of("code", 500, "message", "获取充值套餐列表失败"));
         }
     }
 
@@ -68,14 +69,8 @@ public class RechargeController {
             @RequestBody CreateRechargeOrderRequest request) {
 
         try {
-            // 从 token 中提取用户 ID
-            String userId = jwtUtils.extractUserIdFromToken(token.replace("Bearer ", ""));
-            if (userId == null || userId.isEmpty()) {
-                return ResponseEntity.status(401)
-                        .body(Map.of("code", 401, "message", "无效的用户 token"));
-            }
+            String userId = requireUserId(token);
 
-            // 创建充值订单
             WxPayService.PrePayInfoResBo payInfo = rechargeService.createRechargeOrder(
                     userId,
                     request.packageId(),
@@ -87,10 +82,12 @@ public class RechargeController {
                     "message", "订单创建成功",
                     "data", payInfo
             ));
+        } catch (CustomException e) {
+            return businessError(e);
         } catch (Exception e) {
             log.error("创建充值订单失败", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("code", 500, "message", "创建充值订单失败：" + e.getMessage()));
+                    .body(Map.of("code", 500, "message", "创建充值订单失败"));
         }
     }
 
@@ -101,7 +98,6 @@ public class RechargeController {
     public ResponseEntity<?> payCallback(HttpServletRequest request) {
         try {
             rechargeService.handlePayCallback(request);
-            // 返回成功响应给微信
             return ResponseEntity.status(HttpStatus.OK).build();
         } catch (Exception e) {
             log.error("处理支付回调失败", e);
@@ -119,11 +115,7 @@ public class RechargeController {
             @RequestParam(required = false) String status) {
 
         try {
-            String userId = jwtUtils.extractUserIdFromToken(token.replace("Bearer ", ""));
-            if (userId == null || userId.isEmpty()) {
-                return ResponseEntity.status(401)
-                        .body(Map.of("code", 401, "message", "无效的用户 token"));
-            }
+            String userId = requireUserId(token);
 
             OrderStatus orderStatus = null;
             if (status != null && !status.isBlank()) {
@@ -141,10 +133,12 @@ public class RechargeController {
                     "message", "success",
                     "data", orders
             ));
+        } catch (CustomException e) {
+            return businessError(e);
         } catch (Exception e) {
             log.error("查询用户订单列表失败", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("code", 500, "message", "查询用户订单列表失败：" + e.getMessage()));
+                    .body(Map.of("code", 500, "message", "查询用户订单列表失败"));
         }
     }
 
@@ -157,31 +151,35 @@ public class RechargeController {
             @PathVariable String tradeNo) {
 
         try {
-            String userId = jwtUtils.extractUserIdFromToken(token.replace("Bearer ", ""));
-            if (userId == null || userId.isEmpty()) {
-                return ResponseEntity.status(401)
-                        .body(Map.of("code", 401, "message", "无效的用户 token"));
-            }
+            String userId = requireUserId(token);
 
-            // 检查订单支付状态
-            RechargeOrder order = rechargeService.checkOrderPayStatus(tradeNo);
-
-            // 验证订单是否属于当前用户
-            if (!order.getUserId().equals(userId)) {
-                return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                        .body(Map.of("code", 403, "message", "无权查看该订单"));
-            }
+            RechargeOrder order = rechargeService.checkOrderPayStatus(tradeNo, userId);
 
             return ResponseEntity.ok(Map.of(
                     "code", 200,
                     "message", "success",
                     "data", order
             ));
+        } catch (CustomException e) {
+            return businessError(e);
         } catch (Exception e) {
             log.error("查询订单详情失败", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("code", 500, "message", "查询订单详情失败：" + e.getMessage()));
+                    .body(Map.of("code", 500, "message", "查询订单详情失败"));
         }
+    }
+
+    private String requireUserId(String token) {
+        String userId = jwtUtils.extractUserIdFromToken(token.replace("Bearer ", ""));
+        if (userId == null || userId.isBlank()) {
+            throw new CustomException("无效的用户 token", HttpStatus.UNAUTHORIZED);
+        }
+        return userId;
+    }
+
+    private ResponseEntity<?> businessError(CustomException e) {
+        return ResponseEntity.status(e.getStatus())
+                .body(Map.of("code", e.getStatus().value(), "message", e.getMessage()));
     }
 
     /**

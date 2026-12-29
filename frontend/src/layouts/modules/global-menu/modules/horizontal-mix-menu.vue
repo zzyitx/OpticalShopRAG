@@ -48,5 +48,3 @@ function handleSelectMixMenu(menu: App.Global.Menu) {
     />
   </Teleport>
 </template>
-
-<style scoped></style>

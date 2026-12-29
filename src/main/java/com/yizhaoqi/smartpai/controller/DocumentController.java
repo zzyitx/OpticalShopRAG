@@ -6,11 +6,10 @@ import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import com.yizhaoqi.smartpai.repository.OrganizationTagRepository;
 import com.yizhaoqi.smartpai.service.ChatHandler;
 import com.yizhaoqi.smartpai.service.DocumentService;
+import com.yizhaoqi.smartpai.service.VectorizationService.VectorizationUsageResult;
 import com.yizhaoqi.smartpai.utils.LogUtils;
 import com.yizhaoqi.smartpai.utils.JwtUtils;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.io.Resource;
-import org.springframework.core.io.UrlResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -18,7 +17,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
-import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -56,20 +54,21 @@ public class DocumentController {
      * @param fileMd5 文件MD5
      * @param userId 当前用户ID
      * @param role 用户角色
+     * @param ownerId 操作对象的上传者，未指定时只操作本人记录
      * @return 删除结果
      */
     @DeleteMapping("/{fileMd5}")
     public ResponseEntity<?> deleteDocument(
             @PathVariable String fileMd5,
             @RequestAttribute("userId") String userId,
-            @RequestAttribute("role") String role) {
+            @RequestAttribute("role") String role,
+            @RequestParam(required = false) String ownerId) {
         
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("DELETE_DOCUMENT");
         try {
             LogUtils.logBusiness("DELETE_DOCUMENT", userId, "接收到删除文档请求: fileMd5=%s, role=%s", fileMd5, role);
             
-            // 获取文件信息
-            Optional<FileUpload> fileOpt = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId);
+            Optional<FileUpload> fileOpt = findManagementTarget(fileMd5, userId, ownerId);
             if (fileOpt.isEmpty()) {
                 LogUtils.logUserOperation(userId, "DELETE_DOCUMENT", fileMd5, "FAILED_NOT_FOUND");
                 monitor.end("删除失败：文档不存在");
@@ -92,8 +91,7 @@ public class DocumentController {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(response);
             }
             
-            // 执行删除操作
-            documentService.deleteDocument(fileMd5, userId);
+            documentService.deleteDocument(fileMd5, file.getUserId());
             
             LogUtils.logFileOperation(userId, "DELETE", file.getFileName(), fileMd5, "SUCCESS");
             monitor.end("文档删除成功");
@@ -111,17 +109,24 @@ public class DocumentController {
         }
     }
 
+    private Optional<FileUpload> findManagementTarget(String fileMd5, String userId, String ownerId) {
+        // 缺少归属参数的旧请求仅指向本人，不能按上传时间猜测管理目标。
+        String target = ownerId == null || ownerId.isBlank() ? userId : ownerId;
+        return documentService.findVisibleUpload(fileMd5, target, userId);
+    }
+
     @PostMapping("/{fileMd5}/reindex")
     public ResponseEntity<?> reindexDocument(
             @PathVariable String fileMd5,
             @RequestAttribute("userId") String userId,
-            @RequestAttribute("role") String role) {
+            @RequestAttribute("role") String role,
+            @RequestParam(required = false) String ownerId) {
 
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("REINDEX_DOCUMENT");
         try {
             LogUtils.logBusiness("REINDEX_DOCUMENT", userId, "接收到重建文档索引请求: fileMd5=%s, role=%s", fileMd5, role);
 
-            Optional<FileUpload> fileOpt = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5);
+            Optional<FileUpload> fileOpt = findManagementTarget(fileMd5, userId, ownerId);
             if (fileOpt.isEmpty()) {
                 monitor.end("重建失败：文档不存在");
                 Map<String, Object> response = new HashMap<>();
@@ -139,7 +144,13 @@ public class DocumentController {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(response);
             }
 
-            var result = documentService.reindexDocument(fileMd5, userId);
+            VectorizationUsageResult result;
+            try {
+                result = documentService.reindexDocument(fileMd5, file.getUserId(), userId);
+            } catch (RuntimeException error) {
+                documentService.markVectorizationFailed(fileMd5, file.getUserId(), error);
+                throw error;
+            }
             monitor.end("文档索引重建成功");
 
             Map<String, Object> data = new HashMap<>();
@@ -168,13 +179,14 @@ public class DocumentController {
     public ResponseEntity<?> retryVectorizationAsync(
             @PathVariable String fileMd5,
             @RequestAttribute("userId") String userId,
-            @RequestAttribute("role") String role) {
+            @RequestAttribute("role") String role,
+            @RequestParam(required = false) String ownerId) {
 
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("RETRY_VECTORIZATION_ASYNC");
         try {
             LogUtils.logBusiness("RETRY_VECTORIZATION_ASYNC", userId, "接收到异步向量化重试请求: fileMd5=%s, role=%s", fileMd5, role);
 
-            Optional<FileUpload> fileOpt = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5);
+            Optional<FileUpload> fileOpt = findManagementTarget(fileMd5, userId, ownerId);
             if (fileOpt.isEmpty()) {
                 monitor.end("重试失败：文档不存在");
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
@@ -192,7 +204,7 @@ public class DocumentController {
                 ));
             }
 
-            FileUpload queuedFile = documentService.enqueueAsyncVectorizationRetry(fileMd5, userId);
+            FileUpload queuedFile = documentService.enqueueAsyncVectorizationRetry(fileMd5, file.getUserId(), userId);
             monitor.end("异步向量化重试任务已提交");
 
             Map<String, Object> data = new HashMap<>();
@@ -225,7 +237,7 @@ public class DocumentController {
     @GetMapping("/accessible")
     public ResponseEntity<?> getAccessibleFiles(
             @RequestAttribute("userId") String userId,
-            @RequestAttribute("orgTags") String orgTags,
+            @RequestAttribute(value = "orgTags", required = false) String orgTags,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size) {
         
@@ -378,7 +390,7 @@ public class DocumentController {
                 }
                 
                 FileUpload file = publicFile.get();
-                String downloadUrl = documentService.generateDownloadUrl(file.getFileMd5());
+                String downloadUrl = documentService.generateDownloadUrl(file);
                 
                 if (downloadUrl == null) {
                     Map<String, Object> response = new HashMap<>();
@@ -401,7 +413,6 @@ public class DocumentController {
             // 有token的情况，查找用户可访问的文件
             List<FileUpload> accessibleFiles = documentService.getAccessibleFiles(userId, orgTags);
             
-            // 根据文件名查找匹配的文件
             Optional<FileUpload> targetFile = accessibleFiles.stream()
                     .filter(file -> file.getFileName().equals(fileName))
                     .findFirst();
@@ -417,8 +428,7 @@ public class DocumentController {
             
             FileUpload file = targetFile.get();
             
-            // 生成下载链接或返回预签名URL
-            String downloadUrl = documentService.generateDownloadUrl(file.getFileMd5());
+            String downloadUrl = documentService.generateDownloadUrl(file);
             
             if (downloadUrl == null) {
                 LogUtils.logUserOperation(userId, "DOWNLOAD_FILE_BY_NAME", fileName, "FAILED_GENERATE_URL");
@@ -474,8 +484,9 @@ public class DocumentController {
             @RequestParam(required = false) String fileMd5,
             @RequestParam(required = false) Integer pageNumber,
             @RequestHeader(value = "Authorization", required = false) String authorization,
-            @RequestParam(required = false) String token) {
-        
+            @RequestParam(required = false) String token,
+            @RequestParam(required = false) String ownerId) {
+
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("PREVIEW_FILE_BY_NAME");
         try {
             // 验证token并获取用户信息
@@ -486,79 +497,7 @@ public class DocumentController {
             LogUtils.logBusiness("PREVIEW_FILE_BY_NAME", userId != null ? userId : "anonymous",
                     "接收到文件预览请求: fileName=%s, fileMd5=%s, pageNumber=%s", fileName, fileMd5, pageNumber);
 
-            FileUpload file = null;
-
-            // 如果没有提供token或token无效，只允许预览公开文件
-            if (userId == null) {
-                // 优先使用MD5查找（如果提供）
-                if (fileMd5 != null && !fileMd5.trim().isEmpty()) {
-                    Optional<FileUpload> fileByMd5 = fileUploadRepository.findFirstByFileMd5AndIsPublicTrueOrderByCreatedAtDesc(fileMd5);
-                    if (fileByMd5.isPresent()) {
-                        file = fileByMd5.get();
-                        LogUtils.logBusiness("PREVIEW_FILE_BY_NAME", "anonymous", "使用MD5找到公开文件: fileMd5=%s", fileMd5);
-                    }
-                }
-
-                // 如果MD5未找到或未提供，降级到文件名查找
-                if (file == null) {
-                    Optional<FileUpload> publicFile = fileUploadRepository.findFirstByFileNameAndIsPublicTrueOrderByCreatedAtDesc(fileName);
-                    if (publicFile.isPresent()) {
-                        file = publicFile.get();
-                        LogUtils.logBusiness("PREVIEW_FILE_BY_NAME", "anonymous", "使用文件名找到公开文件: fileName=%s", fileName);
-                    }
-                }
-
-                if (file == null) {
-                    Map<String, Object> response = new HashMap<>();
-                    response.put("code", HttpStatus.NOT_FOUND.value());
-                    response.put("message", "文件不存在或需要登录访问");
-                    return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
-                }
-
-                Map<String, Object> previewData = buildPreviewResponse(file, pageNumber, false);
-                if (previewData == null) {
-                    Map<String, Object> response = new HashMap<>();
-                    response.put("code", HttpStatus.INTERNAL_SERVER_ERROR.value());
-                    response.put("message", "无法获取文件预览内容");
-                    return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
-                }
-
-                Map<String, Object> response = new HashMap<>();
-                response.put("code", 200);
-                response.put("message", "文件预览内容获取成功");
-                response.put("data", previewData);
-                LogUtils.logBusiness("PREVIEW_FILE_BY_NAME", "anonymous",
-                        "预览响应已生成: fileMd5=%s, mode=%s, pageNumber=%s",
-                        file.getFileMd5(),
-                        Boolean.TRUE.equals(previewData.get("singlePageMode")) ? "single-page" : "full-document",
-                        pageNumber);
-                return ResponseEntity.ok(response);
-            }
-
-            // 有token的情况，查找用户可访问的文件
-            List<FileUpload> accessibleFiles = documentService.getAccessibleFiles(userId, orgTags);
-
-            // 优先使用MD5查找（如果提供）
-            Optional<FileUpload> targetFile = Optional.empty();
-            if (fileMd5 != null && !fileMd5.trim().isEmpty()) {
-                final String md5 = fileMd5;
-                targetFile = accessibleFiles.stream()
-                        .filter(f -> f.getFileMd5().equals(md5))
-                        .findFirst();
-                if (targetFile.isPresent()) {
-                    LogUtils.logBusiness("PREVIEW_FILE_BY_NAME", userId, "使用MD5找到文件: fileMd5=%s", fileMd5);
-                }
-            }
-
-            // 如果MD5未找到或未提供，降级到文件名查找
-            if (targetFile.isEmpty()) {
-                targetFile = accessibleFiles.stream()
-                        .filter(f -> f.getFileName().equals(fileName))
-                        .findFirst();
-                if (targetFile.isPresent()) {
-                    LogUtils.logBusiness("PREVIEW_FILE_BY_NAME", userId, "使用文件名找到文件: fileName=%s", fileName);
-                }
-            }
+            Optional<FileUpload> targetFile = findPreviewTarget(fileMd5, fileName, ownerId, userId, orgTags);
 
             if (targetFile.isEmpty()) {
                 LogUtils.logUserOperation(userId, "PREVIEW_FILE_BY_NAME", fileName, "FAILED_NOT_FOUND");
@@ -569,10 +508,8 @@ public class DocumentController {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
             }
 
-            file = targetFile.get();
-            
-            // 获取文件预览内容
-            Map<String, Object> previewData = buildPreviewResponse(file, pageNumber, true);
+            FileUpload file = targetFile.get();
+            Map<String, Object> previewData = buildPreviewResponse(file, pageNumber, userId != null);
             if (previewData == null) {
                 LogUtils.logUserOperation(userId, "PREVIEW_FILE_BY_NAME", fileName, "FAILED_GET_CONTENT");
                 monitor.end("预览失败：无法获取文件内容");
@@ -614,22 +551,39 @@ public class DocumentController {
         }
     }
 
+    private Optional<FileUpload> findPreviewTarget(String fileMd5, String fileName, String ownerId,
+                                                   String userId, String orgTags) {
+        boolean hasDigest = fileMd5 != null && !fileMd5.isBlank();
+        if (ownerId != null && !ownerId.isBlank()) {
+            return hasDigest ? documentService.findVisibleUpload(fileMd5, ownerId, userId) : Optional.empty();
+        }
+        // 只有旧引用缺少摘要时才按名称查找，防止已删除的引用展示另一份同名文件。
+        if (!hasDigest && fileName == null) {
+            return Optional.empty();
+        }
+        if (userId == null) {
+            return hasDigest ? fileUploadRepository.findFirstByFileMd5AndIsPublicTrueOrderByCreatedAtDesc(fileMd5)
+                    : fileUploadRepository.findFirstByFileNameAndIsPublicTrueOrderByCreatedAtDesc(fileName);
+        }
+        return documentService.getAccessibleFiles(userId, orgTags).stream()
+                .filter(f -> hasDigest ? fileMd5.equals(f.getFileMd5()) : fileName.equals(f.getFileName()))
+                .findFirst();
+    }
+
     @GetMapping("/page-preview")
     public ResponseEntity<?> previewPdfPage(
             @RequestParam String fileMd5,
             @RequestParam Integer pageNumber,
             @RequestAttribute("userId") String userId,
-            @RequestAttribute("orgTags") String orgTags) {
+            @RequestAttribute(value = "orgTags", required = false) String orgTags,
+            @RequestParam(required = false) String ownerId) {
 
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("PREVIEW_PDF_PAGE");
         try {
             LogUtils.logBusiness("PREVIEW_PDF_PAGE", userId,
                     "接收到 PDF 单页预览请求: fileMd5=%s, pageNumber=%s", fileMd5, pageNumber);
 
-            FileUpload file = documentService.getAccessibleFiles(userId, orgTags).stream()
-                    .filter(item -> item.getFileMd5().equals(fileMd5))
-                    .findFirst()
-                    .orElse(null);
+            FileUpload file = findPreviewTarget(fileMd5, null, ownerId, userId, orgTags).orElse(null);
 
             if (file == null) {
                 monitor.end("预览失败：文件不存在或无权限访问");
@@ -647,7 +601,7 @@ public class DocumentController {
                 return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
             }
 
-            DocumentService.PdfSinglePagePreview preview = documentService.getPdfSinglePagePreview(fileMd5, pageNumber);
+            DocumentService.PdfSinglePagePreview preview = documentService.getPdfSinglePagePreview(file, pageNumber);
             byte[] pdfBytes = preview.content();
             String encodedFileName = URLEncoder.encode(file.getFileName().replace(".pdf", "") + "-page-" + pageNumber + ".pdf",
                     StandardCharsets.UTF_8);
@@ -689,7 +643,8 @@ public class DocumentController {
     public ResponseEntity<?> downloadFileByMd5(
             @RequestParam String fileMd5,
             @RequestHeader(value = "Authorization", required = false) String authorization,
-            @RequestParam(required = false) String token) {
+            @RequestParam(required = false) String token,
+            @RequestParam(required = false) String ownerId) {
 
         LogUtils.PerformanceMonitor monitor = LogUtils.startPerformanceMonitor("DOWNLOAD_FILE_BY_MD5");
         try {
@@ -699,16 +654,7 @@ public class DocumentController {
 
             LogUtils.logBusiness("DOWNLOAD_FILE_BY_MD5", userId != null ? userId : "anonymous", "接收到文件下载请求: fileMd5=%s", fileMd5);
 
-            FileUpload file;
-            if (userId == null) {
-                file = fileUploadRepository.findFirstByFileMd5AndIsPublicTrueOrderByCreatedAtDesc(fileMd5)
-                        .orElse(null);
-            } else {
-                file = documentService.getAccessibleFiles(userId, orgTags).stream()
-                        .filter(item -> item.getFileMd5().equals(fileMd5))
-                        .findFirst()
-                        .orElse(null);
-            }
+            FileUpload file = findPreviewTarget(fileMd5, null, ownerId, userId, orgTags).orElse(null);
 
             if (file == null) {
                 Map<String, Object> response = new HashMap<>();
@@ -717,7 +663,7 @@ public class DocumentController {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
             }
 
-            String downloadUrl = documentService.generateDownloadUrl(file.getFileMd5());
+            String downloadUrl = documentService.generateDownloadUrl(file);
             if (downloadUrl == null) {
                 Map<String, Object> response = new HashMap<>();
                 response.put("code", HttpStatus.INTERNAL_SERVER_ERROR.value());
@@ -828,7 +774,7 @@ public class DocumentController {
         payload.put("previewType", previewType);
 
         if ("text".equals(previewType)) {
-            String previewContent = documentService.getFilePreviewContent(file.getFileMd5(), fileName);
+            String previewContent = documentService.getTextPreview(file);
             if (previewContent == null) {
                 return null;
             }
@@ -836,13 +782,13 @@ public class DocumentController {
             return payload;
         }
 
-        String previewUrl = documentService.generateDownloadUrl(file.getFileMd5());
+        String previewUrl = documentService.generateDownloadUrl(file);
         if (previewUrl == null) {
             return null;
         }
 
         if (preferSinglePagePreview && "pdf".equals(previewType) && pageNumber != null && pageNumber > 0) {
-            payload.put("previewUrl", buildSinglePagePreviewUrl(file.getFileMd5(), pageNumber));
+            payload.put("previewUrl", buildSinglePagePreviewUrl(file, pageNumber));
             payload.put("sourceUrl", previewUrl);
             payload.put("singlePageMode", true);
             payload.put("sourcePageNumber", pageNumber);
@@ -853,9 +799,10 @@ public class DocumentController {
         return payload;
     }
 
-    private String buildSinglePagePreviewUrl(String fileMd5, Integer pageNumber) {
+    private String buildSinglePagePreviewUrl(FileUpload file, Integer pageNumber) {
         return "/api/v1/documents/page-preview?fileMd5="
-                + URLEncoder.encode(fileMd5, StandardCharsets.UTF_8)
+                + URLEncoder.encode(file.getFileMd5(), StandardCharsets.UTF_8)
+                + "&ownerId=" + URLEncoder.encode(file.getUserId(), StandardCharsets.UTF_8)
                 + "&pageNumber="
                 + pageNumber;
     }

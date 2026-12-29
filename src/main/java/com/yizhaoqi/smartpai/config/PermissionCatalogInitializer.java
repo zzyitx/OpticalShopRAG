@@ -71,7 +71,6 @@ public class PermissionCatalogInitializer implements CommandLineRunner {
             BusinessRole role = new BusinessRole();
             role.setCode(DEFAULT_RAG_ROLE);
             role.setName("默认 RAG 用户");
-            role.setActive(true);
             role.setSystemRole(true);
             return businessRoleRepository.save(role);
         });
@@ -88,9 +87,10 @@ public class PermissionCatalogInitializer implements CommandLineRunner {
             }
         }
 
+        // 只补齐没有任何业务角色的用户，重启不得扩大自定义角色的权限。
         userRepository.findAll().stream()
                 .filter(user -> user.getRole() == User.Role.USER)
-                .filter(user -> !userBusinessRoleRepository.existsByUserIdAndRoleId(user.getId(), defaultRole.getId()))
+                .filter(user -> !userBusinessRoleRepository.existsByUserId(user.getId()))
                 .forEach(user -> {
                     UserBusinessRole assignment = new UserBusinessRole();
                     assignment.setUserId(user.getId());

@@ -36,7 +36,6 @@ const symbolId = computed(() => {
   return `#${prefix}-${icon}`;
 });
 
-/** If localIcon is passed, render localIcon first */
 const renderLocalIcon = computed(() => props.localIcon || !props.icon);
 </script>
 
@@ -50,5 +49,3 @@ const renderLocalIcon = computed(() => props.localIcon || !props.icon);
     <Icon v-if="icon" :icon="icon" v-bind="bindAttrs" />
   </template>
 </template>
-
-<style scoped></style>

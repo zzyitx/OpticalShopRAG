@@ -43,18 +43,11 @@ export interface StoreStockView {
   status: StoreStockStatus;
 }
 
-export interface StoreSalesBillView {
+export interface StoreSalesBillView extends StoreSalesBillFields {
   id: number;
   billNo: string;
-  customerName: string;
-  customerPhone: string;
-  purchaseDate: string;
   leftDegreeDisplay: string;
   rightDegreeDisplay: string;
-  frameModel: string;
-  lensModel: string;
-  actualAmount: number;
-  paymentMethod: StorePaymentMethod;
   items: StoreSalesBillItemView[];
 }
 
@@ -98,6 +91,7 @@ export interface StoreChangeLogView {
 export interface StoreImportResult {
   successCount: number;
   failureCount: number;
+  errors: { rowNumber: number; message: string }[];
 }
 
 export interface StoreProductCreateRequest {
@@ -106,10 +100,9 @@ export interface StoreProductCreateRequest {
   category: StoreProductCategory;
   unit: StoreProductUnit;
   retailPrice: number;
-  status: StoreProductStatus;
 }
 
-export interface StoreSalesBillCreateRequest {
+export interface StoreSalesBillFields {
   customerName: string;
   customerPhone: string;
   purchaseDate: string;
@@ -125,10 +118,13 @@ export interface StoreSalesBillCreateRequest {
   paymentAmount: number;
   discountAmount: number;
   actualAmount: number;
-  paymentMethod: StorePaymentMethod;
+  paymentMethod: StorePaymentMethod | null;
   salesperson: string;
   optometrist: string;
   remark: string;
+}
+
+export interface StoreSalesBillCreateRequest extends StoreSalesBillFields {
   items: StoreSalesBillItemRequest[];
   autoOutbound: boolean;
 }
@@ -190,7 +186,7 @@ export function fetchCreateStoreSalesBill(data: StoreSalesBillCreateRequest) {
   return request({ url: '/store/sales-bills', method: 'post', data });
 }
 
-export function fetchUpdateStoreSalesBill(id: number, data: Omit<StoreSalesBillCreateRequest, 'items' | 'autoOutbound'>) {
+export function fetchUpdateStoreSalesBill(id: number, data: StoreSalesBillFields) {
   return request({ url: `/store/sales-bills/${id}`, method: 'put', data });
 }
 

@@ -33,10 +33,8 @@ public class UploadController {
 
     private static final long DEFAULT_CHUNK_SIZE_BYTES = 5L * 1024 * 1024L;
 
-    @Autowired
     private UploadService uploadService;
 
-    @Autowired
     private KafkaTemplate<String, Object> kafkaTemplate;
 
     @Autowired
@@ -166,12 +164,10 @@ public class UploadController {
                     fileMd5, fileName, fileType, chunkIndex, progress);
             monitor.end("分片上传成功");
             
-            // 构建数据对象
             Map<String, Object> data = new HashMap<>();
             data.put("uploaded", uploadedChunks);
             data.put("progress", progress);
             
-            // 构建统一响应格式
             Map<String, Object> response = new HashMap<>();
             response.put("code", 200);
             response.put("message", "分片上传成功");
@@ -210,7 +206,7 @@ public class UploadController {
             String fileName = "unknown";
             String fileType = "unknown";
             try {
-                Optional<FileUpload> fileUpload = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5);
+                Optional<FileUpload> fileUpload = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId);
                 if (fileUpload.isPresent()) {
                     fileName = fileUpload.get().getFileName();
                     fileType = getFileType(fileName);
@@ -230,14 +226,12 @@ public class UploadController {
                     fileMd5, fileName, fileType, uploadedChunks.size(), totalChunks, progress);
             monitor.end("获取上传状态成功");
             
-            // 构建数据对象
             Map<String, Object> data = new HashMap<>();
             data.put("uploaded", uploadedChunks);
             data.put("progress", progress);
             data.put("fileName", fileName);
             data.put("fileType", fileType);
             
-            // 构建统一响应格式
             Map<String, Object> response = new HashMap<>();
             response.put("code", 200);
             response.put("message", "获取上传状态成功");
@@ -360,7 +354,6 @@ public class UploadController {
                 embeddingEstimate = parseService.estimateEmbeddingUsage(mergedFileStream);
                 fileUpload.setEstimatedEmbeddingTokens(embeddingEstimate.estimatedTokens());
                 fileUpload.setEstimatedChunkCount(embeddingEstimate.estimatedChunkCount());
-                fileUploadRepository.save(fileUpload);
                 LogUtils.logBusiness(
                         "MERGE_FILE",
                         userId,
@@ -386,7 +379,7 @@ public class UploadController {
             
             FileProcessingTask task = new FileProcessingTask(
                     request.fileMd5(),
-                    objectUrl,
+                    null,
                     request.fileName(),
                     fileUpload.getUserId(),
                     fileUpload.getOrgTag(),
@@ -403,13 +396,18 @@ public class UploadController {
             
             LogUtils.logBusiness("MERGE_FILE", userId, "发送文件处理任务到Kafka(事务): topic=%s, fileMd5=%s, fileName=%s", 
                     kafkaConfig.getFileProcessingTopic(), request.fileMd5(), request.fileName());
-            kafkaTemplate.executeInTransaction(kt -> {
-                kt.send(kafkaConfig.getFileProcessingTopic(), task);
-                return true;
-            });
+            try {
+                kafkaTemplate.executeInTransaction(kt -> {
+                    kt.send(kafkaConfig.getFileProcessingTopic(), task);
+                    return true;
+                });
+            } catch (RuntimeException dispatchError) {
+                // 合并已完成，保留原件并允许通过向量化重试恢复。
+                fileUploadRepository.failPendingDispatch(fileUpload.getId(), "文件处理任务发送失败，请重试向量化");
+                throw dispatchError;
+            }
             LogUtils.logBusiness("MERGE_FILE", userId, "文件处理任务已发送: fileMd5=%s, fileName=%s, fileType=%s", request.fileMd5(), request.fileName(), fileType);
 
-            // 构建数据对象
             Map<String, Object> data = new HashMap<>();
             data.put("object_url", objectUrl);
             if (embeddingEstimate != null) {
@@ -417,7 +415,6 @@ public class UploadController {
                 data.put("estimatedChunkCount", embeddingEstimate.estimatedChunkCount());
             }
             
-            // 构建统一响应格式
             Map<String, Object> response = new HashMap<>();
             response.put("code", 200);
             response.put("message", "文件合并成功，任务已发送到 Kafka");
@@ -503,13 +500,11 @@ public class UploadController {
             Set<String> supportedTypes = fileTypeValidationService.getSupportedFileTypes();
             Set<String> supportedExtensions = fileTypeValidationService.getSupportedExtensions();
             
-            // 构建数据对象
             Map<String, Object> data = new HashMap<>();
             data.put("supportedTypes", supportedTypes);
             data.put("supportedExtensions", supportedExtensions);
             data.put("description", "系统支持的文档类型文件，这些文件可以被解析并进行向量化处理");
             
-            // 构建统一响应格式
             Map<String, Object> response = new HashMap<>();
             response.put("code", 200);
             response.put("message", "获取支持的文件类型成功");

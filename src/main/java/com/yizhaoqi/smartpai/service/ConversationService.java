@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,6 +34,14 @@ public class ConversationService {
 
     private static final Logger logger = LoggerFactory.getLogger(ConversationService.class);
     private static final DateTimeFormatter TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
+
+    // 归档期间用户可能已切换到其他会话，只删除仍指向被归档会话的指针。
+    private static final DefaultRedisScript<Long> CLEAR_CURRENT = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[1]) == ARGV[1] then
+                return redis.call('DEL', KEYS[1])
+            end
+            return 0
+            """, Long.class);
 
     @Autowired
     private ConversationRepository conversationRepository;
@@ -59,12 +68,13 @@ public class ConversationService {
     @Transactional
     public void recordConversation(Long userId, String question, String answer, String conversationId,
                                    Map<String, Map<String, Object>> referenceMappings) {
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new CustomException("User not found", HttpStatus.NOT_FOUND));
-
-        saveConversation(user, question, answer, conversationId, referenceMappings);
-        updateSessionTitleIfDefault(conversationId, question);
-        touchSessionUpdatedAt(conversationId);
+        // 正在生成的回复即使遇到切换或归档，也只能保存到创建它时所属的会话。
+        ConversationSession session = requireOwnedSession(userId, conversationId);
+        saveConversation(session.getUser(), question, answer, conversationId, referenceMappings);
+        if ("新对话".equals(session.getTitle()) && question != null && !question.isBlank()) {
+            session.setTitle(question.substring(0, Math.min(question.length(), 50)));
+        }
+        session.setUpdatedAt(LocalDateTime.now());
     }
 
     private void saveConversation(User user, String question, String answer, String conversationId,
@@ -109,12 +119,9 @@ public class ConversationService {
         session.setUser(user);
         session.setConversationId(conversationId);
         session.setTitle("新对话");
-        session.setStatus(ConversationSession.SessionStatus.ACTIVE);
         sessionRepository.save(session);
 
-        // Update Redis so the backend uses this new conversation for subsequent messages
-        String redisKey = "user:" + userId + ":current_conversation";
-        redisTemplate.opsForValue().set(redisKey, conversationId, Duration.ofDays(7));
+        setCurrentConversation(userId, conversationId);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("conversationId", conversationId);
@@ -125,78 +132,53 @@ public class ConversationService {
         return result;
     }
 
-    public void ensureConversationSession(Long userId, String conversationId, String title) {
-        if (sessionRepository.existsByConversationId(conversationId)) {
-            return;
+    public String currentOrNewConversation(Long userId) {
+        // Redis 指针只是便捷索引。过期、跨用户或已归档的指针不能决定后续消息的归属。
+        String current = redisTemplate.opsForValue().get(currentKey(userId));
+        if (current != null && sessionRepository.findByUserIdAndConversationId(userId, current)
+                .filter(session -> session.getStatus() == ConversationSession.SessionStatus.ACTIVE).isPresent()) {
+            return current;
         }
+        return (String) createConversationSession(userId).get("conversationId");
+    }
 
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new CustomException("User not found", HttpStatus.NOT_FOUND));
+    private String currentKey(Long userId) {
+        return "user:" + userId + ":current_conversation";
+    }
 
-        ConversationSession session = new ConversationSession();
-        session.setUser(user);
-        session.setConversationId(conversationId);
-        session.setTitle(title != null && !title.isBlank() ? title : "新对话");
-        session.setStatus(ConversationSession.SessionStatus.ACTIVE);
-        sessionRepository.save(session);
+    private void setCurrentConversation(Long userId, String conversationId) {
+        redisTemplate.opsForValue().set(currentKey(userId), conversationId, Duration.ofDays(7));
+    }
+
+    private ConversationSession requireOwnedSession(Long userId, String conversationId) {
+        return sessionRepository.findByUserIdAndConversationId(userId, conversationId)
+                .orElseThrow(() -> new CustomException("对话不存在", HttpStatus.NOT_FOUND));
     }
 
     public void switchCurrentConversation(Long userId, String conversationId) {
-        if (!sessionRepository.existsByConversationId(conversationId)) {
-            throw new CustomException("对话不存在", HttpStatus.NOT_FOUND);
+        ConversationSession session = requireOwnedSession(userId, conversationId);
+        if (session.getStatus() != ConversationSession.SessionStatus.ACTIVE) {
+            throw new CustomException("请先取消归档再继续对话", HttpStatus.CONFLICT);
         }
-        String redisKey = "user:" + userId + ":current_conversation";
-        redisTemplate.opsForValue().set(redisKey, conversationId, Duration.ofDays(7));
+        setCurrentConversation(userId, conversationId);
     }
 
-    public void updateSessionTitle(String conversationId, String title) {
-        sessionRepository.findByConversationId(conversationId).ifPresent(session -> {
-            if (session.getTitle() == null || "新对话".equals(session.getTitle())) {
-                session.setTitle(title);
-                sessionRepository.save(session);
-            }
-        });
-    }
-
-    public void archiveConversationSession(String conversationId) {
-        ConversationSession session = sessionRepository.findByConversationId(conversationId)
-                .orElseThrow(() -> new CustomException("对话不存在", HttpStatus.NOT_FOUND));
+    @Transactional
+    public void archiveConversationSession(Long userId, String conversationId) {
+        ConversationSession session = requireOwnedSession(userId, conversationId);
         session.setStatus(ConversationSession.SessionStatus.ARCHIVED);
-        sessionRepository.save(session);
+        redisTemplate.execute(CLEAR_CURRENT, List.of(currentKey(userId)), conversationId);
     }
 
-    public void unarchiveConversationSession(String conversationId) {
-        ConversationSession session = sessionRepository.findByConversationId(conversationId)
-                .orElseThrow(() -> new CustomException("对话不存在", HttpStatus.NOT_FOUND));
-        session.setStatus(ConversationSession.SessionStatus.ACTIVE);
-        sessionRepository.save(session);
+    @Transactional
+    public void unarchiveConversationSession(Long userId, String conversationId) {
+        requireOwnedSession(userId, conversationId).setStatus(ConversationSession.SessionStatus.ACTIVE);
     }
 
-    private void touchSessionUpdatedAt(String conversationId) {
-        sessionRepository.findByConversationId(conversationId).ifPresent(session -> {
-            session.setUpdatedAt(LocalDateTime.now());
-            sessionRepository.save(session);
-        });
-    }
-
-    public void updateSessionTitleIfDefault(String conversationId, String title) {
-        if (title == null || title.isBlank()) {
-            return;
-        }
-        String trimmed = title.length() > 50 ? title.substring(0, 50) : title;
-        sessionRepository.findByConversationId(conversationId).ifPresent(session -> {
-            if ("新对话".equals(session.getTitle())) {
-                session.setTitle(trimmed);
-                sessionRepository.save(session);
-            }
-        });
-    }
-
-    // ---- Message queries ----
-
-    public List<Map<String, Object>> getMessagesByConversationId(String conversationId) {
-        List<Conversation> conversations = conversationRepository.findByConversationIdOrderByTimestampAsc(conversationId);
-        return toMessageHistory(conversations, false);
+    public List<Map<String, Object>> getMessagesByConversationId(Long userId, String conversationId,
+                                                                LocalDateTime startDate, LocalDateTime endDate) {
+        requireOwnedSession(userId, conversationId);
+        return toMessageHistory(conversationRepository.findSessionHistory(userId, conversationId, startDate, endDate), false);
     }
 
     public List<Conversation> getConversations(String username, LocalDateTime startDate, LocalDateTime endDate) {

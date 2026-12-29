@@ -291,6 +291,17 @@ async function listGitTrackedFiles(repositoryRoot) {
   return stdout.toString('utf8').split('\0').filter(Boolean);
 }
 
+async function readIndexBlob(repositoryRoot, trackedFile, maxBuffer) {
+  // 工作树删除尚未暂存时，检查 Git 索引原文。读取失败或超出大小限制仍然阻断检查。
+  const { stdout } = await execFileAsync('git', ['cat-file', 'blob', `:${trackedFile}`], {
+    cwd: repositoryRoot,
+    encoding: 'buffer',
+    windowsHide: true,
+    maxBuffer
+  });
+  return stdout;
+}
+
 async function scanTrackedRepository(repositoryRoot, options = {}) {
   const knownTokens = options.knownTokens ?? KNOWN_EXPOSED_TOKENS;
   const listTrackedFiles = options.listTrackedFiles ?? listGitTrackedFiles;
@@ -315,8 +326,14 @@ async function scanTrackedRepository(repositoryRoot, options = {}) {
     }
 
     try {
-      const fileStat = await statTrackedFile(filePath);
-      if (!fileStat.isFile() || fileStat.size > maxTrackedFileSize) {
+      const fileStat = await statTrackedFile(filePath).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!fileStat) {
+        const indexed = await readIndexBlob(repositoryRoot, trackedFile, maxTrackedFileSize);
+        findings.push(...inspectKnownTokenOccurrences(indexed, reportFile, knownTokens));
+      } else if (!fileStat.isFile() || fileStat.size > maxTrackedFileSize) {
         addFinding(findings, { file: reportFile, rule: 'scan-error', line: 1 });
       } else {
         const content = await readTrackedFile(filePath);
@@ -392,6 +409,8 @@ async function runSelfTest() {
     await execFileAsync('git', ['init', '--quiet'], { cwd: repositoryRoot });
     await execFileAsync('git', ['add', '--', 'docs'], { cwd: repositoryRoot });
 
+    // 尚未暂存删除时，索引中的文件仍会进入下一次提交，必须能检出其中的敏感内容。
+    await rm(path.join(repositoryRoot, 'docs', 'binary.bin'));
     const trackedFindings = await scanTrackedRepository(repositoryRoot, {
       knownTokens: [fakeKnownToken]
     });
@@ -428,6 +447,11 @@ async function runSelfTest() {
       }
     });
     assert.deepEqual(readFailureFindings, [{ file: 'unreadable.bin', rule: 'read-error', line: 1 }]);
+
+    const missingFindings = await scanTrackedRepository(repositoryRoot, {
+      listTrackedFiles: async () => ['absent.bin']
+    });
+    assert.deepEqual(missingFindings, [{ file: 'absent.bin', rule: 'read-error', line: 1 }]);
 
     const gitFailureFindings = await scanTrackedRepository(repositoryRoot, {
       listTrackedFiles: async () => {

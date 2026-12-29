@@ -30,18 +30,6 @@ public class SearchController {
      * 
      * 示例: /api/v1/search/hybrid?query=人工智能的发展&topK=10
      * 
-     * Response:
-     * [
-     *   {
-     *     "fileMd5": "abc123...",
-     *     "chunkId": 1,
-     *     "textContent": "人工智能是未来科技发展的核心方向。",
-     *     "score": 0.92,
-     *     "userId": "user123",
-     *     "orgTag": "TECH_DEPT",
-     *     "isPublic": true
-     *   }
-     * ]
      */
     @GetMapping("/hybrid")
     public Map<String, Object> hybridSearch(@RequestParam String query,

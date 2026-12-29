@@ -9,11 +9,16 @@ import com.yizhaoqi.smartpai.repository.RechargePackageRepository;
 import com.yizhaoqi.smartpai.utils.PriceUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Random;
 
@@ -22,7 +27,6 @@ import java.util.Random;
  * @author YiHui
  * @date 2026/3/18
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class RechargeService {
@@ -31,20 +35,13 @@ public class RechargeService {
     private final RechargePackageRepository packageRepository;
     private final RechargeOrderRepository orderRepository;
     private final UserTokenService userTokenService;
+    private final PlatformTransactionManager transactionManager;
 
     /**
      * 获取所有启用的充值套餐
      */
     public List<RechargePackage> getAllPackages() {
         return packageRepository.findAllByEnabledTrueAndDeletedFalseAndPackagePriceGreaterThanOrderBySortOrderAsc(1L);
-    }
-
-    /**
-     * 根据套餐 ID 获取套餐信息
-     */
-    public RechargePackage getPackageById(Integer id) {
-        return packageRepository.findById(id)
-                .orElseThrow(() -> new CustomException("套餐不存在", HttpStatus.BAD_REQUEST));
     }
 
     /**
@@ -61,38 +58,32 @@ public class RechargeService {
             Integer packageId,
             Long customAmount) {
 
-        // 1. 确定充值金额和 token 数量
-        RechargePackage rechargePackage = null;
-        Long amount;
-        Long llmToken;
-        Long embeddingToken;
-        String description;
-
-        if (packageId != null && packageId > 0) {
-            // 使用套餐充值
-            rechargePackage = getPackageById(packageId);
-            amount = rechargePackage.getPackagePrice();
-            llmToken = rechargePackage.getLlmToken();
-            embeddingToken = rechargePackage.getEmbeddingToken();
-            description = "【派聪明】充值套餐：" + rechargePackage.getPackageName();
-        } else {
-            // 自定义充值
-            if (customAmount == null || customAmount <= 0) {
-                throw new CustomException("充值金额无效", HttpStatus.BAD_REQUEST);
-            }
-            amount = customAmount;
-            rechargePackage = packageRepository.findByPackagePriceAndEnabledIsTrueAndDeletedFalse(1)
-                    .orElseThrow(() -> new CustomException("套餐不存在", HttpStatus.BAD_REQUEST));
-            // 自定义充值按内部 1 分钱基准套餐折算 token 数量。
-            llmToken = amount * rechargePackage.getLlmToken();
-            embeddingToken = amount * rechargePackage.getEmbeddingToken();
-            description = "【派聪明】自定义充值￥" + PriceUtil.toYuanPrice(amount) + "元";
+        boolean custom = packageId == null || packageId == 0;
+        // 一分套餐只用于折算，不可从旧页面或按 ID 直接购买。
+        RechargePackage pkg = custom
+                ? packageRepository.findByPackagePriceAndEnabledIsTrueAndDeletedFalse(1)
+                    .orElseThrow(() -> new CustomException("未配置自定义充值套餐", HttpStatus.BAD_REQUEST))
+                : packageRepository.findById(packageId)
+                    .filter(p -> Boolean.TRUE.equals(p.getEnabled()) && Boolean.FALSE.equals(p.getDeleted())
+                            && p.getPackagePrice() > 1)
+                    .orElseThrow(() -> new CustomException("套餐不存在或已下架", HttpStatus.BAD_REQUEST));
+        Long amount = custom ? customAmount : pkg.getPackagePrice();
+        if (amount == null || amount <= 0 || amount > Integer.MAX_VALUE) {
+            throw new CustomException("充值金额无效", HttpStatus.BAD_REQUEST);
         }
-
-        // 2. 生成业务单号
+        long factor = custom ? amount : 1;
+        long llmToken;
+        long embeddingToken;
+        try {
+            llmToken = Math.multiplyExact(factor, pkg.getLlmToken());
+            embeddingToken = Math.multiplyExact(factor, pkg.getEmbeddingToken());
+        } catch (ArithmeticException e) {
+            throw new CustomException("充值 Token 数量超过系统上限", HttpStatus.BAD_REQUEST);
+        }
+        validateEntitlements(llmToken, embeddingToken);
+        String description = custom ? "【派聪明】自定义充值￥" + PriceUtil.toYuanPrice(amount) + "元"
+                : "【派聪明】充值套餐：" + pkg.getPackageName();
         String tradeNo = generateTradeNo(userId);
-
-        // 3. 创建订单记录
         RechargeOrder order = new RechargeOrder();
         order.setTradeNo(tradeNo);
         order.setUserId(userId);
@@ -104,47 +95,18 @@ public class RechargeService {
         order.setDescription(description);
         order.setWxTransactionId("");
 
-        order = orderRepository.save(order);
-        log.info("创建充值订单成功，order={}", order);
-
-        // 4. 调用微信支付下单
-        WxPayService.PayOrderReq payReq = new WxPayService.PayOrderReq(tradeNo, description, amount.intValue());
-        return wxPayService.createOrder(payReq);
+        orderRepository.save(order);
+        return wxPayService.createOrder(new WxPayService.PayOrderReq(tradeNo, description, Math.toIntExact(amount)));
     }
 
-    /**
-     * 处理微信支付回调
-     */
-    @Transactional(rollbackFor = Exception.class)
+    private void validateEntitlements(long llm, long embedding) {
+        if (llm < 0 || embedding < 0 || (llm == 0 && embedding == 0)) {
+            throw new CustomException("充值套餐权益无效", HttpStatus.BAD_REQUEST);
+        }
+    }
+
     public void handlePayCallback(HttpServletRequest request) {
-        // 1. 解析支付回调
-        WxPayService.PayCallbackBo callbackBo = wxPayService.payCallback(request);
-
-        // 2. 根据回调信息更新订单状态
-        String tradeNo = callbackBo.outTradeNo();
-        RechargeOrder order = orderRepository.findByTradeNo(tradeNo)
-                .orElseThrow(() -> new CustomException("订单不存在", HttpStatus.BAD_REQUEST));
-
-        // 3. 更新订单状态
-        if (callbackBo.payStatus() == WxPayService.RechargeStatusEnum.SUCCEED) {
-            order.setStatus(OrderStatus.SUCCEED);
-            order.setWxTransactionId(callbackBo.thirdTransactionId());
-            order.setPayTime(java.time.LocalDateTime.ofEpochSecond(
-                    callbackBo.successTime() / 1000, 0, java.time.ZoneOffset.of("+8")));
-            log.info("充值订单支付成功，tradeNo={}, wxTransactionId={}", tradeNo, callbackBo.thirdTransactionId());
-        } else if (callbackBo.payStatus() == WxPayService.RechargeStatusEnum.FAIL) {
-            order.setStatus(OrderStatus.FAIL);
-            log.warn("充值订单支付失败，tradeNo={}", tradeNo);
-        } else {
-            order.setStatus(OrderStatus.PAYING);
-            log.info("充值订单支付中，tradeNo={}", tradeNo);
-        }
-
-        orderRepository.save(order);
-        // 4. 支付成功，增加用户的剩余token数量
-        if (callbackBo.payStatus() == WxPayService.RechargeStatusEnum.SUCCEED) {
-            this.paySuccessCallback(order);
-        }
+        settle(wxPayService.payCallback(request));
     }
 
     /**
@@ -157,55 +119,70 @@ public class RechargeService {
         return orderRepository.findByUserIdOrderByCreatedAtDesc(userId);
     }
 
-    /**
-     * 查询订单详情
-     */
-    public RechargeOrder getOrderDetail(String tradeNo) {
-        return orderRepository.findByTradeNo(tradeNo)
-                .orElseThrow(() -> new CustomException("订单不存在", HttpStatus.BAD_REQUEST));
-    }
-
-    @Transactional(rollbackFor = Exception.class)
-    public RechargeOrder checkOrderPayStatus(String tradeNo) {
-        // 校验订单的支付状态
-        WxPayService.PayCallbackBo bo = wxPayService.queryOrder(tradeNo);
-        if (bo.payStatus() == WxPayService.RechargeStatusEnum.SUCCEED) {
-            RechargeOrder order = orderRepository.findByTradeNo(tradeNo)
-                    .orElseThrow(() -> new CustomException("订单不存在", HttpStatus.BAD_REQUEST));
-            order.setStatus(OrderStatus.SUCCEED);
-            order.setWxTransactionId(bo.thirdTransactionId());
-            order.setPayTime(java.time.LocalDateTime.ofEpochSecond(
-                    bo.successTime() / 1000, 0, java.time.ZoneOffset.of("+8")));
-            order.setUpdatedAt(java.time.LocalDateTime.now());
-            orderRepository.save(order);
-            paySuccessCallback(order);
-            return order;
+    public RechargeOrder checkOrderPayStatus(String tradeNo, String userId) {
+        // 调用支付渠道之前先验证归属。已结算的订单无需再次查单。
+        OrderStatus status = orderRepository.findOwnedStatus(tradeNo, userId)
+                .orElseThrow(() -> new CustomException("无权查看该订单", HttpStatus.FORBIDDEN));
+        if (status == OrderStatus.SUCCEED || status == OrderStatus.CANCELLED) {
+            return orderRepository.findByTradeNoAndUserId(tradeNo, userId)
+                    .orElseThrow(() -> new CustomException("订单不存在", HttpStatus.NOT_FOUND));
         }
-
-        return getOrderDetail(tradeNo);
+        var result = wxPayService.queryOrder(tradeNo);
+        if (!tradeNo.equals(result.outTradeNo())) {
+            throw new CustomException("支付订单号不匹配", HttpStatus.BAD_REQUEST);
+        }
+        return settle(result);
     }
 
+    private RechargeOrder settle(WxPayService.PayCallbackBo result) {
+        // 远端查询和验签完成后才开启事务，通知与查单竞争同一行锁。订单和两类流水一起提交。
+        TransactionTemplate settlement = new TransactionTemplate(transactionManager);
+        // 账务服务加入本事务，需要在等待用户锁后看到前一笔已提交的余额。
+        settlement.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        return settlement.execute(tx -> {
+            RechargeOrder order = orderRepository.findForUpdateByTradeNo(result.outTradeNo())
+                    .orElseThrow(() -> new CustomException("订单不存在", HttpStatus.BAD_REQUEST));
+            OrderStatus status = order.getStatus();
+            if (status == OrderStatus.SUCCEED || status == OrderStatus.CANCELLED) {
+                return order;
+            }
+            switch (result.payStatus()) {
+                case SUCCEED -> creditPaidOrder(order, result);
+                case FAIL -> order.setStatus(OrderStatus.FAIL);
+                case PAYING -> {
+                    if (status == OrderStatus.NOT_PAY) {
+                        order.setStatus(OrderStatus.PAYING);
+                    }
+                }
+                case NOT_PAY -> { /* 迟到的待支付结果不能回退支付中或失败状态。 */ }
+            }
+            return order;
+        });
+    }
 
-    /**
-     * 支付成功回调
-     */
-    private void paySuccessCallback(RechargeOrder rechargeOrder) {
-        // 增加用户的剩余token数量
-        userTokenService.addLlmTokens(rechargeOrder.getUserId(), rechargeOrder.getLlmToken());
-        userTokenService.addEmbeddingTokens(rechargeOrder.getUserId(), rechargeOrder.getEmbeddingToken());
+    private void creditPaidOrder(RechargeOrder order, WxPayService.PayCallbackBo result) {
+        if (result.total() == null || result.total().longValue() != order.getAmount()
+                || result.successTime() == null || result.thirdTransactionId() == null
+                || result.thirdTransactionId().isBlank()) {
+            throw new CustomException("支付金额不匹配或交易信息缺失", HttpStatus.BAD_REQUEST);
+        }
+        validateEntitlements(order.getLlmToken(), order.getEmbeddingToken());
+        order.setStatus(OrderStatus.SUCCEED);
+        order.setWxTransactionId(result.thirdTransactionId());
+        order.setPayTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(result.successTime()), ZoneOffset.ofHours(8)));
+        // 金额与数量以创建订单时的快照为准，流水保留对应的业务单号。
+        userTokenService.addTokens(order.getUserId(), order.getLlmToken(), order.getEmbeddingToken(),
+                "购买套餐充值", order.getTradeNo());
     }
 
     /**
      * 生成业务单号
-     * 格式：R + 时间戳 + 随机数
      */
     private String generateTradeNo(String userId) {
-        // 按照年月日时分秒 + 8 位随机数生成唯一的TradeId
         String date = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"));
         String time = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HHmmss"));
         String u = String.format("%06d", Long.parseLong(userId)).substring(0, 6);
         String random = String.format("%04d", new Random().nextInt(10000));
-        String tradeNo = "R" + date + time + u + random;
-        return tradeNo;
+        return "R" + date + time + u + random;
     }
 }

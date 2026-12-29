@@ -172,5 +172,3 @@ function handleTokenQuota(row: Api.User.Item) {
     <TokenQuotaDialog v-model:visible="tokenVisible" :row-data="tokenEditingData!" @submitted="getData" />
   </div>
 </template>
-
-<style scoped lang="scss"></style>

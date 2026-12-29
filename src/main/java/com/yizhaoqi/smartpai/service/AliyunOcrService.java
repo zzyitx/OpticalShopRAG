@@ -3,7 +3,6 @@ package com.yizhaoqi.smartpai.service;
 import com.aliyun.ocr_api20210707.Client;
 import com.aliyun.ocr_api20210707.models.RecognizeAllTextRequest;
 import com.aliyun.ocr_api20210707.models.RecognizeAllTextResponse;
-import com.aliyun.tea.TeaException;
 import com.aliyun.teaopenapi.models.Config;
 import com.aliyun.teautil.Common;
 import com.aliyun.teautil.models.RuntimeOptions;
@@ -117,8 +116,6 @@ public class AliyunOcrService {
             return objectMapper.readTree(Common.toJSONString(response.getBody().getData()));
         } catch (ResponseStatusException e) {
             throw e;
-        } catch (TeaException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Aliyun OCR request failed: " + e.getMessage(), e);
         } catch (Exception e) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Aliyun OCR request failed: " + e.getMessage(), e);
         }

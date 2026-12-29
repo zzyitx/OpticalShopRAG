@@ -141,5 +141,3 @@ watch(visible, () => {
     </NSpin>
   </NModal>
 </template>
-
-<style scoped></style>

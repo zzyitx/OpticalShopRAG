@@ -319,7 +319,6 @@ function clampPage(page: number, maxPage: number) {
 function normalizeForMatch(value: string) {
   return value
     .normalize('NFKC')
-    .replace(/[…]/g, '')
     .replace(/[“”"「」『』《》]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -440,13 +439,6 @@ function scheduleSummaryLoading(pageNumbers: number[], options?: { delay?: numbe
     if (nextPages.length) {
       if (options?.prioritize) {
         summaryQueue = [...nextPages, ...summaryQueue.filter(pageNumber => !nextPages.includes(pageNumber))];
-      } else {
-        const existingPages = new Set(summaryQueue);
-        nextPages.forEach(pageNumber => {
-          if (!existingPages.has(pageNumber)) {
-            summaryQueue.push(pageNumber);
-          }
-        });
       }
     }
   }
@@ -515,9 +507,6 @@ function goToPage(page: number) {
 }
 
 function displayPageNumber(pageNumber: number) {
-  if (singlePagePreviewActive.value) {
-    return props.sourcePageNumber || props.pageNumber || pageNumber;
-  }
   return pageNumber;
 }
 
@@ -572,8 +561,6 @@ async function loadDocument(url: string) {
   highlightStatus.value = 'idle';
   highlightRects.value = [];
   pageSummaries.value = [];
-  lastObservedStageWidth = 0;
-  lastSuccessfulRenderSignature = '';
 
   await cleanupPdfState();
 
@@ -1231,7 +1218,6 @@ function clampRectToContainer(rect: HighlightRect, maxWidth: number, maxHeight: 
 function calculateDiceCoefficient(left: string, right: string) {
   const leftBigrams = buildBigrams(left);
   const rightBigrams = buildBigrams(right);
-  if (!leftBigrams.size || !rightBigrams.size) return 0;
 
   let overlap = 0;
   leftBigrams.forEach((count, bigram) => {
@@ -1247,13 +1233,6 @@ function calculateDiceCoefficient(left: string, right: string) {
 function buildBigrams(value: string) {
   const compact = value.replace(/\s+/g, '');
   const bigrams = new Map<string, number>();
-
-  if (compact.length < 2) {
-    if (compact) {
-      bigrams.set(compact, 1);
-    }
-    return bigrams;
-  }
 
   for (let index = 0; index < compact.length - 1; index += 1) {
     const bigram = compact.slice(index, index + 2);
@@ -1539,10 +1518,6 @@ async function cleanupPdfState() {
   line-height: 1;
   margin: 0;
   padding: 0;
-}
-
-.pdf-text-layer :deep(.endOfContent) {
-  @apply absolute left-0 top-full block h-px w-px opacity-0;
 }
 
 .page-loading-mask {

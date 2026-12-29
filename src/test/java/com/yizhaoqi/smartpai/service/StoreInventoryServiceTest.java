@@ -109,21 +109,18 @@ class StoreInventoryServiceTest {
         order.setId(1L);
         order.setOrderNo("IN-001");
         order.setStatus(StoreInboundOrder.InboundStatus.DRAFT);
-        order.setItems(new ArrayList<>());
 
         StoreInboundItem item = new StoreInboundItem();
         item.setId(101L);
         item.setProductSku("FRAME-A123");
         item.setProductNameSnapshot("儿童防蓝光镜框 A123");
         item.setQuantity(5);
-        item.setUnitPrice(new BigDecimal("120.00"));
         order.getItems().add(item);
         StoreInventoryStock zeroStock = stock("FRAME-A123", 0);
 
         when(inboundOrderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("FRAME-A123", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
                 .thenReturn(Optional.of(zeroStock));
-        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         StoreInventoryService.InboundOrderView view = service.confirmInbound(1L, "admin");
         CustomException duplicate = assertThrows(CustomException.class, () -> service.confirmInbound(1L, "admin"));
@@ -148,14 +145,12 @@ class StoreInventoryServiceTest {
         order.setId(2L);
         order.setOrderNo("OUT-001");
         order.setStatus(StoreOutboundOrder.OutboundStatus.DRAFT);
-        order.setItems(new ArrayList<>());
 
         StoreOutboundItem item = new StoreOutboundItem();
         item.setId(202L);
         item.setProductSku("FRAME-A123");
         item.setProductNameSnapshot("儿童防蓝光镜框 A123");
         item.setQuantity(2);
-        item.setUnitPrice(new BigDecimal("399.00"));
         order.getItems().add(item);
 
         StoreInventoryStock stock = new StoreInventoryStock();
@@ -166,7 +161,6 @@ class StoreInventoryServiceTest {
         when(outboundOrderRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(order));
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("FRAME-A123", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
                 .thenReturn(Optional.of(stock));
-        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         StoreInventoryService.OutboundOrderView view = service.confirmOutbound(2L, "admin");
 
@@ -184,7 +178,6 @@ class StoreInventoryServiceTest {
         order.setId(5L);
         order.setOrderNo("IN-LOCK-ORDER");
         order.setStatus(StoreInboundOrder.InboundStatus.DRAFT);
-        order.setItems(new ArrayList<>());
         order.getItems().add(inboundItem(30L, "SKU-B", 1));
         order.getItems().add(inboundItem(null, "SKU-A", 1));
         order.getItems().add(inboundItem(20L, "SKU-A", 1));
@@ -195,7 +188,6 @@ class StoreInventoryServiceTest {
         when(inboundOrderRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(order));
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate(any(), eq(StoreInventoryService.DEFAULT_WAREHOUSE_CODE)))
                 .thenAnswer(invocation -> Optional.of("SKU-A".equals(invocation.getArgument(0)) ? stockA : stockB));
-        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.confirmInbound(5L, "admin");
 
@@ -241,7 +233,6 @@ class StoreInventoryServiceTest {
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate(
                 "SKU-NEW", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
                 .thenReturn(Optional.of(zeroStock));
-        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.confirmInbound(7L, "admin");
 
@@ -259,7 +250,6 @@ class StoreInventoryServiceTest {
         order.setId(6L);
         order.setOrderNo("OUT-LOCK-ORDER");
         order.setStatus(StoreOutboundOrder.OutboundStatus.DRAFT);
-        order.setItems(new ArrayList<>());
         order.getItems().add(outboundItem(202L, "SKU-B", 1));
         order.getItems().add(outboundItem(201L, "SKU-A", 1));
 
@@ -268,7 +258,6 @@ class StoreInventoryServiceTest {
                 .thenReturn(Optional.of(stock("SKU-A", 5)));
         when(stockRepository.findByProductSkuAndWarehouseCodeForUpdate("SKU-B", StoreInventoryService.DEFAULT_WAREHOUSE_CODE))
                 .thenReturn(Optional.of(stock("SKU-B", 5)));
-        when(stockRepository.save(any(StoreInventoryStock.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.confirmOutbound(6L, "admin");
 
@@ -288,13 +277,11 @@ class StoreInventoryServiceTest {
         order.setId(2L);
         order.setOrderNo("OUT-001");
         order.setStatus(StoreOutboundOrder.OutboundStatus.DRAFT);
-        order.setItems(new ArrayList<>());
 
         StoreOutboundItem item = new StoreOutboundItem();
         item.setProductSku("FRAME-A123");
         item.setProductNameSnapshot("儿童防蓝光镜框 A123");
         item.setQuantity(5);
-        item.setUnitPrice(new BigDecimal("399.00"));
         order.getItems().add(item);
 
         StoreInventoryStock stock = new StoreInventoryStock();
@@ -504,12 +491,6 @@ class StoreInventoryServiceTest {
 
     @Test
     void shouldUseDefaultBoundedPageRequestForStockList() {
-        when(stockRepository.searchStocks(
-                eq(null),
-                eq(null),
-                eq(false),
-                eq(PageRequest.of(0, StoreInventoryService.DEFAULT_LIST_SIZE))
-        )).thenReturn(List.of());
 
         service.listStocks();
 
@@ -523,14 +504,6 @@ class StoreInventoryServiceTest {
 
     @Test
     void shouldNormalizeInvalidPageAndSizeForLedgerList() {
-        when(ledgerRepository.searchLedgers(
-                eq(null),
-                eq(null),
-                eq(null),
-                eq(null),
-                eq(null),
-                eq(PageRequest.of(0, StoreInventoryService.DEFAULT_LIST_SIZE))
-        )).thenReturn(List.of());
 
         service.listLedgers(new StoreInventoryService.LedgerListQuery(
                 " ",
@@ -566,7 +539,6 @@ class StoreInventoryServiceTest {
         item.setProductSku(sku);
         item.setProductNameSnapshot("测试商品");
         item.setQuantity(quantity);
-        item.setUnitPrice(BigDecimal.ONE);
         return item;
     }
 
@@ -576,7 +548,6 @@ class StoreInventoryServiceTest {
         item.setProductSku(sku);
         item.setProductNameSnapshot("测试商品");
         item.setQuantity(quantity);
-        item.setUnitPrice(BigDecimal.ONE);
         return item;
     }
 

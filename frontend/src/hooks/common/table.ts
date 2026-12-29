@@ -22,98 +22,88 @@ export function useTable<A extends NaiveUI.TableApiFn>(config: NaiveUI.NaiveTabl
 
   const EXPAND_KEY = '__expand__';
 
-  const {
-    loading,
-    empty,
-    data,
-    columns,
-    columnChecks,
-    reloadColumns,
-    getData,
-    searchParams,
-    updateSearchParams,
-    resetSearchParams
-  } = useHookTable<A, GetTableData<A>, TableColumn<NaiveUI.TableDataWithIndex<GetTableData<A>>>>({
-    apiFn,
-    apiParams,
-    columns: config.columns,
-    transformer: res => {
-      const { number = 1, size = 10, totalElements = 0 } = res.data || {};
-      const records = res.data?.data || res.data?.content || [];
-      // Ensure that the size is greater than 0, If it is less than 0, it will cause paging calculation errors.
-      const pageSize = size <= 0 ? 10 : size;
+  const { loading, data, columns, columnChecks, reloadColumns, getData, searchParams, updateSearchParams } =
+    useHookTable<A, GetTableData<A>, TableColumn<NaiveUI.TableDataWithIndex<GetTableData<A>>>>({
+      apiFn,
+      apiParams,
+      columns: config.columns,
+      transformer: res => {
+        const { number = 1, size = 10, totalElements = 0 } = res.data || {};
+        const records = res.data?.data || res.data?.content || [];
+        // Ensure that the size is greater than 0, If it is less than 0, it will cause paging calculation errors.
+        const pageSize = size <= 0 ? 10 : size;
 
-      const recordsWithIndex = records.map((item, index) => {
+        const recordsWithIndex = records.map((item, index) => {
+          return {
+            ...item,
+            index: (number - 1) * pageSize + index + 1
+          };
+        });
+
         return {
-          ...item,
-          index: (number - 1) * pageSize + index + 1
+          data: recordsWithIndex,
+          pageNum: number,
+          pageSize,
+          total: totalElements
         };
-      });
+      },
+      getColumnChecks: cols => {
+        const checks: NaiveUI.TableColumnCheck[] = [];
 
-      return {
-        data: recordsWithIndex,
-        pageNum: number,
-        pageSize,
-        total: totalElements
-      };
-    },
-    getColumnChecks: cols => {
-      const checks: NaiveUI.TableColumnCheck[] = [];
+        cols.forEach(column => {
+          if (isTableColumnHasKey(column)) {
+            checks.push({
+              key: column.key as string,
+              title: column.title!,
+              checked: true
+            });
+          } else if (column.type === 'selection') {
+            checks.push({
+              key: SELECTION_KEY,
+              title: $t('common.check'),
+              checked: true
+            });
+          } else if (column.type === 'expand') {
+            checks.push({
+              key: EXPAND_KEY,
+              title: $t('common.expandColumn'),
+              checked: true
+            });
+          }
+        });
 
-      cols.forEach(column => {
-        if (isTableColumnHasKey(column)) {
-          checks.push({
-            key: column.key as string,
-            title: column.title!,
-            checked: true
-          });
-        } else if (column.type === 'selection') {
-          checks.push({
-            key: SELECTION_KEY,
-            title: $t('common.check'),
-            checked: true
-          });
-        } else if (column.type === 'expand') {
-          checks.push({
-            key: EXPAND_KEY,
-            title: $t('common.expandColumn'),
-            checked: true
-          });
-        }
-      });
+        return checks;
+      },
+      getColumns: (cols, checks) => {
+        const columnMap = new Map<string, TableColumn<GetTableData<A>>>();
 
-      return checks;
-    },
-    getColumns: (cols, checks) => {
-      const columnMap = new Map<string, TableColumn<GetTableData<A>>>();
+        cols.forEach(column => {
+          if (isTableColumnHasKey(column)) {
+            columnMap.set(column.key as string, column);
+          } else if (column.type === 'selection') {
+            columnMap.set(SELECTION_KEY, column);
+          } else if (column.type === 'expand') {
+            columnMap.set(EXPAND_KEY, column);
+          }
+        });
 
-      cols.forEach(column => {
-        if (isTableColumnHasKey(column)) {
-          columnMap.set(column.key as string, column);
-        } else if (column.type === 'selection') {
-          columnMap.set(SELECTION_KEY, column);
-        } else if (column.type === 'expand') {
-          columnMap.set(EXPAND_KEY, column);
-        }
-      });
+        const filteredColumns = checks
+          .filter(item => item.checked)
+          .map(check => columnMap.get(check.key) as TableColumn<GetTableData<A>>);
 
-      const filteredColumns = checks
-        .filter(item => item.checked)
-        .map(check => columnMap.get(check.key) as TableColumn<GetTableData<A>>);
+        return filteredColumns;
+      },
+      onFetched: async transformed => {
+        const { pageNum, pageSize, total } = transformed;
 
-      return filteredColumns;
-    },
-    onFetched: async transformed => {
-      const { pageNum, pageSize, total } = transformed;
-
-      updatePagination({
-        page: pageNum,
-        pageSize,
-        itemCount: total
-      });
-    },
-    immediate
-  });
+        updatePagination({
+          page: pageNum,
+          pageSize,
+          itemCount: total
+        });
+      },
+      immediate
+    });
 
   const pagination: PaginationProps = reactive({
     page: 1,
@@ -197,19 +187,13 @@ export function useTable<A extends NaiveUI.TableApiFn>(config: NaiveUI.NaiveTabl
 
   return {
     loading,
-    empty,
     data,
     columns,
     columnChecks,
-    reloadColumns,
-    pagination,
     mobilePagination,
-    updatePagination,
     getData,
     getDataByPage,
-    searchParams,
-    updateSearchParams,
-    resetSearchParams
+    searchParams
   };
 }
 
@@ -223,7 +207,6 @@ export function useTableOperate<T extends TableData = TableData>(getData: () => 
     openDialog();
   }
 
-  /** the editing row data */
   const editingData: Ref<T | null> = ref(null);
 
   function handleAddChild(rowData: T) {
@@ -238,18 +221,6 @@ export function useTableOperate<T extends TableData = TableData>(getData: () => 
     editingData.value = jsonClone(rowData);
 
     openDialog();
-  }
-
-  /** the checked row keys of table */
-  const checkedRowKeys = ref<string[]>([]);
-
-  /** the hook after the batch delete operation is completed */
-  async function onBatchDeleted() {
-    window.$message?.success($t('common.deleteSuccess'));
-
-    checkedRowKeys.value = [];
-
-    await getData();
   }
 
   /** the hook after the delete operation is completed */
@@ -268,8 +239,6 @@ export function useTableOperate<T extends TableData = TableData>(getData: () => 
     handleAddChild,
     editingData,
     handleEdit,
-    checkedRowKeys,
-    onBatchDeleted,
     onDeleted
   };
 }

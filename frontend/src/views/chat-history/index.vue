@@ -12,8 +12,6 @@ const scrollbarRef = ref<InstanceType<typeof NScrollbar>>();
 const list = ref<Api.Chat.Message[]>([]);
 const loading = ref(false);
 
-watch(() => [...list.value], scrollToBottom);
-
 function scrollToBottom() {
   setTimeout(() => {
     scrollbarRef.value?.scrollBy({
@@ -45,22 +43,28 @@ const params = computed(() => {
   return query;
 });
 
-watchEffect(() => {
-  getList();
-});
-
-async function getList() {
-  loading.value = true;
-  const { error, data } = await request<Api.Chat.Message[]>({
-    url: 'admin/conversation',
-    params: params.value
-  });
-  if (!error) {
-    list.value = data;
-    scrollToBottom();
-  }
-  loading.value = false;
-}
+watch(
+  params,
+  async (query, _, onCleanup) => {
+    let stale = false;
+    onCleanup(() => {
+      stale = true;
+    });
+    loading.value = true;
+    list.value = [];
+    const { error, data } = await request<Api.Chat.Message[]>({
+      url: 'admin/conversation',
+      params: query
+    });
+    if (stale) return;
+    if (!error && data) {
+      list.value = data;
+      scrollToBottom();
+    }
+    loading.value = false;
+  },
+  { immediate: true }
+);
 </script>
 
 <template>
@@ -97,5 +101,3 @@ async function getList() {
     </NScrollbar>
   </div>
 </template>
-
-<style scoped lang="scss"></style>

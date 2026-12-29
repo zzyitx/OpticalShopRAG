@@ -33,8 +33,6 @@ public class WxPayConfig {
     private String apiV3Key;
     //支付通知地址
     private String payNotifyUrl;
-    //退款通知地址
-    private String refundNotifyUrl;
 
     /**
      * 获取私钥信息

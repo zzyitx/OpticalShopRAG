@@ -14,6 +14,7 @@ import com.yizhaoqi.smartpai.repository.UserPermissionOverrideRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
 import com.yizhaoqi.smartpai.service.PermissionService;
 import com.yizhaoqi.smartpai.service.OrgTagCacheService;
+import com.yizhaoqi.smartpai.service.UserService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,6 +42,7 @@ public class PermissionAdminController {
     private final UserRepository userRepository;
     private final PermissionService permissionService;
     private final OrgTagCacheService orgTagCacheService;
+    private final UserService userService;
 
     public PermissionAdminController(PermissionRepository permissionRepository,
                                      BusinessRoleRepository businessRoleRepository,
@@ -49,7 +51,8 @@ public class PermissionAdminController {
                                      UserPermissionOverrideRepository userPermissionOverrideRepository,
                                      UserRepository userRepository,
                                      PermissionService permissionService,
-                                     OrgTagCacheService orgTagCacheService) {
+                                     OrgTagCacheService orgTagCacheService,
+                                     UserService userService) {
         this.permissionRepository = permissionRepository;
         this.businessRoleRepository = businessRoleRepository;
         this.rolePermissionRepository = rolePermissionRepository;
@@ -58,6 +61,7 @@ public class PermissionAdminController {
         this.userRepository = userRepository;
         this.permissionService = permissionService;
         this.orgTagCacheService = orgTagCacheService;
+        this.userService = userService;
     }
 
     @GetMapping("/catalog")
@@ -87,7 +91,6 @@ public class PermissionAdminController {
         BusinessRole role = new BusinessRole();
         role.setCode(request.code());
         role.setName(request.name());
-        role.setActive(true);
         role = businessRoleRepository.save(role);
         replaceRolePermissions(role.getId(), request.permissionCodes());
         return success(role);
@@ -126,8 +129,13 @@ public class PermissionAdminController {
             throw new CustomException("ADMIN_PERMISSIONS_ARE_IMMUTABLE", HttpStatus.BAD_REQUEST);
         }
 
+        userService.applyOrganizationMembership(user, request.orgTags(), request.primaryOrg());
+
+        // 派生删除在 flush 时才执行。先释放原有唯一键，再在同一事务写入新授权。
         userBusinessRoleRepository.deleteByUserId(userId);
-        request.roleIds().forEach(roleId -> {
+        userPermissionOverrideRepository.deleteByUserId(userId);
+        userBusinessRoleRepository.flush();
+        request.roleIds().stream().distinct().forEach(roleId -> {
             if (!businessRoleRepository.existsById(roleId)) {
                 throw new CustomException("PERMISSION_ROLE_NOT_FOUND", HttpStatus.BAD_REQUEST);
             }
@@ -137,13 +145,10 @@ public class PermissionAdminController {
             userBusinessRoleRepository.save(assignment);
         });
 
-        userPermissionOverrideRepository.deleteByUserId(userId);
         Set<String> grants = new java.util.LinkedHashSet<>(request.grants());
         grants.removeAll(request.denies());
         saveOverrides(userId, grants, UserPermissionOverride.Effect.GRANT);
         saveOverrides(userId, request.denies(), UserPermissionOverride.Effect.DENY);
-        user.setOrgTags(String.join(",", request.orgTags()));
-        user.setPrimaryOrg(request.primaryOrg());
         userRepository.save(user);
         orgTagCacheService.invalidateUserAfterCommit(user.getUsername());
         return userAuthorization(userId);
@@ -151,6 +156,7 @@ public class PermissionAdminController {
 
     private void replaceRolePermissions(Long roleId, Set<String> permissionCodes) {
         rolePermissionRepository.deleteByRoleId(roleId);
+        rolePermissionRepository.flush();
         permissionCodes.forEach(code -> {
             if (!permissionRepository.existsById(code)) {
                 throw new CustomException("PERMISSION_CODE_NOT_FOUND", HttpStatus.BAD_REQUEST);

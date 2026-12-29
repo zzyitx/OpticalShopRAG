@@ -12,7 +12,6 @@ import com.yizhaoqi.smartpai.repository.UserDailyChatCountRepository;
 import com.yizhaoqi.smartpai.repository.UserTokenRecordRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
 import io.micrometer.common.util.StringUtils;
-import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -22,14 +21,16 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * 用户 Token 管理服务
@@ -38,7 +39,6 @@ import java.util.Optional;
  * @author YiHui
  * @date 2026/3/18
  */
-@Slf4j
 @Service
 public class UserTokenService {
 
@@ -79,159 +79,107 @@ public class UserTokenService {
         this.userRepository = userRepository;
     }
 
-    /**
-     * 获取用户的 LLM Token 余额
-     *
-     * @param userId 用户 ID
-     * @return LLM Token 余额
-     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Long getLlmTokenBalance(String userId) {
-        String key = buildLlmTokenKey(userId);
-        String value = stringRedisTemplate.opsForValue().get(key);
-        if (StringUtils.isBlank(value)) {
-            return initOrRestoreBalance(userId, UserTokenRecord.TokenType.LLM, key, usageQuotaProperties.getLlm());
-        }
-        return parseCounter(value);
+        return readBalance(userId, UserTokenRecord.TokenType.LLM);
     }
 
-    /**
-     * 获取用户的 Embedding Token 余额
-     *
-     * @param userId 用户 ID
-     * @return Embedding Token 余额
-     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Long getEmbeddingTokenBalance(String userId) {
-        String key = buildEmbeddingTokenKey(userId);
-        String value = stringRedisTemplate.opsForValue().get(key);
-        if (StringUtils.isBlank(value)) {
-            return initOrRestoreBalance(userId, UserTokenRecord.TokenType.EMBEDDING, key, usageQuotaProperties.getEmbedding());
-        }
-        return parseCounter(value);
+        return readBalance(userId, UserTokenRecord.TokenType.EMBEDDING);
     }
 
-    /**
-     * 余额键缺失时的初始化/恢复：以 MySQL 账本为持久幂等标识。
-     * 无账本才首次赠送（SETNX 防并发 + 写账失败删键补偿）；
-     * 有账本说明键丢失，按 充值-消费 恢复余额，不再重复赠送。
-     */
-    private long initOrRestoreBalance(String userId, UserTokenRecord.TokenType tokenType,
-                                      String key, UsageQuotaProperties.DailyTokenQuota quota) {
-        long increase = userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
-                userId, tokenType, UserTokenRecord.ChangeType.INCREASE);
-        long consume = userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
-                userId, tokenType, UserTokenRecord.ChangeType.CONSUME);
-
-        if (increase == 0 && consume == 0) {
-            return grantInitialBalanceIfAbsent(userId, tokenType, key, quota);
+    private long readBalance(String userId, UserTokenRecord.TokenType type) {
+        // 常规校验无需锁定历史流水，无账本才进初始化路径，拿到用户锁后必须再次确认。
+        Long balance = userTokenRecordRepository.balance(userId, type);
+        if (balance != null) {
+            return balance;
         }
-        return restoreBalanceFromLedger(userId, tokenType, key, increase, consume);
+        String legacy = legacyBalance(userId, type);
+        return currentBalance(userId, type, lockAccount(userId), legacy, false);
     }
 
-    private long grantInitialBalanceIfAbsent(String userId, UserTokenRecord.TokenType tokenType,
-                                             String key, UsageQuotaProperties.DailyTokenQuota quota) {
-        long initToken = resolveInitToken(userId, quota);
-        // 只有成功创建余额键的请求可以写赠送流水，其他并发请求直接读取已有余额。
-        Boolean created = stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(initToken));
-        if (!Boolean.TRUE.equals(created)) {
-            return parseCounter(stringRedisTemplate.opsForValue().get(key));
-        }
+    private String legacyBalance(String userId, UserTokenRecord.TokenType type) {
+        String key = type == UserTokenRecord.TokenType.LLM ? buildLlmTokenKey(userId) : buildEmbeddingTokenKey(userId);
+        return stringRedisTemplate.opsForValue().get(key);
+    }
+
+    private User lockAccount(String userId) {
         try {
-            recordTokenIncreaseOrThrow(userId, tokenType, initToken, 0L, initToken, "注册赠送", null);
-        } catch (RuntimeException e) {
-            // 写账失败时删除余额键，让下次请求重新赠送，避免有余额无流水。
-            stringRedisTemplate.delete(key);
-            throw e;
+            return userRepository.findForUpdateById(Long.parseLong(userId)).orElse(null);
+        } catch (NumberFormatException ignored) {
+            // 文本型计费标识不对应 users 行，只能锁定已有流水。
+            return null;
         }
-        return initToken;
     }
 
-    private long restoreBalanceFromLedger(String userId, UserTokenRecord.TokenType tokenType,
-                                           String key, long increase, long consume) {
-        // 恢复缓存不再写赠送流水，也不能覆盖其他请求已恢复并扣减的余额。
-        long restored = Math.max(increase - consume, 0);
-        Boolean created = stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(restored));
-        if (Boolean.TRUE.equals(created)) {
-            logger.info("按账本恢复 Token 余额：userId={}, type={}, balance={}", userId, tokenType, restored);
-            return restored;
+    private long currentBalance(String userId, UserTokenRecord.TokenType type, User account,
+                                String legacy, boolean writing) {
+        // 用户行串行化所有余额写入。READ_COMMITTED 在等锁后获取新快照，避免对没有流水的范围加间隙锁。
+        Long balance = userTokenRecordRepository.balance(userId, type);
+        if (balance != null) {
+            return balance;
         }
-        return parseCounter(stringRedisTemplate.opsForValue().get(key));
+        if (legacy != null) {
+            // 老版本存在只改 Redis 未写账的账号。零和欠额也代表已有余额，不能再次发放注册赠送。
+            long previous = Long.parseLong(legacy);
+            if (writing && previous != 0) {
+                recordCreditOrOpeningBalance(userId, type, previous, 0L, previous, "历史余额承接", null);
+            }
+            return previous;
+        }
+        var quota = type == UserTokenRecord.TokenType.LLM
+                ? usageQuotaProperties.getLlm() : usageQuotaProperties.getEmbedding();
+        long initial = initialBalance(quota, account != null && account.getRole() == User.Role.ADMIN);
+        recordCreditOrOpeningBalance(userId, type, initial, 0L, initial, "注册赠送", null);
+        return initial;
     }
 
-    /**
-     * 消耗用户的 LLM Token
-     *
-     * @param userId 用户 ID
-     * @param tokens 消耗的 token 数量
-     * @throws CustomException 如果余额不足或用户不存在
-     */
-    @Transactional(rollbackFor = Exception.class)
+    private long initialBalance(UsageQuotaProperties.DailyTokenQuota quota, boolean admin) {
+        return admin && quota.getAdminInitTokens() > 0 ? quota.getAdminInitTokens() : quota.getInitTokens();
+    }
+
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void consumeLlmTokens(String userId, int tokens) {
-        if (tokens <= 0) {
-            throw new CustomException("消耗的 Token 数量必须大于 0", HttpStatus.BAD_REQUEST);
-        }
-
-        String key = buildLlmTokenKey(userId);
-        Long currentBalance = getLlmTokenBalance(userId);
-
-        if (currentBalance < tokens) {
-            logger.warn("用户 {} 的 LLM token 实际用量超过剩余额度：remain={}, consumer={}", userId, currentBalance, tokens);
-        }
-
-        stringRedisTemplate.opsForValue().increment(key, -tokens);
-        logger.info("用户 {} 消耗 LLM Token: {}, 剩余：{}", userId, tokens, currentBalance - tokens);
-
-        // 记录 Token 消耗（按天聚合）
-        recordTokenConsume(userId, UserTokenRecord.TokenType.LLM, tokens, currentBalance, currentBalance - tokens);
+        consumeTokens(userId, UserTokenRecord.TokenType.LLM, tokens);
     }
 
-    /**
-     * 消耗用户的 Embedding Token
-     *
-     * @param userId 用户 ID
-     * @param tokens 消耗的 token 数量
-     * @throws CustomException 如果余额不足或用户不存在
-     */
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void consumeEmbeddingTokens(String userId, int tokens) {
+        consumeTokens(userId, UserTokenRecord.TokenType.EMBEDDING, tokens);
+    }
+
+    private void consumeTokens(String userId, UserTokenRecord.TokenType type, int tokens) {
         if (tokens <= 0) {
             throw new CustomException("消耗的 Token 数量必须大于 0", HttpStatus.BAD_REQUEST);
         }
-
-        String key = buildEmbeddingTokenKey(userId);
-        Long currentBalance = getEmbeddingTokenBalance(userId);
-
-        if (currentBalance < tokens) {
-            logger.warn("用户 {} 的 Embedding token 实际用量超过剩余额度：remain={}, consumer={}", userId, currentBalance, tokens);
+        boolean llm = type == UserTokenRecord.TokenType.LLM;
+        String legacy = legacyBalance(userId, type);
+        long before = currentBalance(userId, type, lockAccount(userId), legacy, true);
+        if (before < tokens) {
+            logger.warn("用户 {} 的 {} 实际用量超过剩余额度，剩余 {}，消耗 {}", userId, type, before, tokens);
         }
-
-        stringRedisTemplate.opsForValue().increment(key, -tokens);
-        logger.info("用户 {} 消耗 Embedding Token: {}, 剩余：{}", userId, tokens, currentBalance - tokens);
-
-        // 记录 Token 消耗（按天聚合）
-        recordTokenConsume(userId, UserTokenRecord.TokenType.EMBEDDING, tokens, currentBalance, currentBalance - tokens);
+        recordTokenConsume(userId, type, tokens, before, Math.subtractExact(before, tokens));
+        incrementCounterAfterCommit(buildQuotaKey(llm ? "llm" : "embedding", userId));
     }
 
+    private void incrementCounterAfterCommit(String requestKey) {
+        // 只维护旧请求计数。余额不再写入 Redis，消除迟到回填和事务回滚留下的错误增量。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    stringRedisTemplate.opsForValue().increment(requestKey, 1);
+                } catch (RuntimeException e) {
+                    logger.error("Token 流水已提交，旧请求计数更新失败，key={}", requestKey, e);
+                }
+            }
+        });
+    }
 
     // 用于总的请求次数记录
     private String buildQuotaKey(String scope, String userId) {
         return "quota:" + scope + ":requests:user:" + userId;
-    }
-
-    /**
-     * 为用户增加总的请求次数
-     */
-    public void incrementUserTotalRequestCount(String scope, String userId) {
-        String key = buildQuotaKey(scope, userId);
-        stringRedisTemplate.opsForValue().increment(key, 1);
-    }
-
-    /**
-     * 获取用户总的请求次数
-     */
-    public long getUserTotalRequestCount(String scope, String userId) {
-        String key = buildQuotaKey(scope, userId);
-        String val = stringRedisTemplate.opsForValue().get(key);
-        return StringUtils.isBlank(val) ? 0 : Long.parseLong(val);
     }
 
     /**
@@ -248,74 +196,29 @@ public class UserTokenService {
         return userTokenRecordRepository.findTodayTopConsumersByTokenType(today, tokenType, Pageable.ofSize(limit));
     }
 
-    /**
-     * 为用户增加 LLM Token
-     *
-     * @param userId 用户 ID
-     * @param tokens 增加的 token 数量
-     */
-    @Transactional(rollbackFor = Exception.class)
-    public void addLlmTokens(String userId, long tokens) {
-        addLlmTokens(userId, tokens, "购买套餐充值", null);
-    }
-
-    /**
-     * 为用户增加 LLM Token
-     *
-     * @param userId 用户 ID
-     * @param tokens 增加的 token 数量
-     * @param reason 变动原因
-     * @param remark 备注
-     */
-    @Transactional(rollbackFor = Exception.class)
-    public void addLlmTokens(String userId, long tokens, String reason, String remark) {
-        if (tokens <= 0) {
-            throw new CustomException("增加的 Token 数量必须大于 0", HttpStatus.BAD_REQUEST);
+    /** 管理员追加和订单结算均允许单类权益，两类同时追加时只能整笔提交。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void addTokens(String userId, long llmTokens, long embeddingTokens, String reason, String remark) {
+        if (llmTokens < 0 || embeddingTokens < 0 || (llmTokens == 0 && embeddingTokens == 0)) {
+            throw new CustomException("追加 Token 数量无效", HttpStatus.BAD_REQUEST);
         }
-        String key = buildLlmTokenKey(userId);
-        Long currentBalance = getLlmTokenBalance(userId);
-        Long balanceAfter = safeAddTokenBalance(currentBalance, tokens);
-
-        // 记录 Token 增加
-        recordTokenIncrease(userId, UserTokenRecord.TokenType.LLM, tokens, currentBalance, balanceAfter, reason, remark);
-
-        stringRedisTemplate.opsForValue().increment(key, tokens);
-        logger.info("用户 {} 增加 LLM Token: {}, 当前余额：{}", userId, tokens, balanceAfter);
-    }
-
-    /**
-     * 为用户增加 Embedding Token
-     *
-     * @param userId 用户 ID
-     * @param tokens 增加的 token 数量
-     */
-    @Transactional(rollbackFor = Exception.class)
-    public void addEmbeddingTokens(String userId, long tokens) {
-        addEmbeddingTokens(userId, tokens, "购买套餐充值", null);
-    }
-
-    /**
-     * 为用户增加 Embedding Token
-     *
-     * @param userId 用户 ID
-     * @param tokens 增加的 token 数量
-     * @param reason 变动原因
-     * @param remark 备注
-     */
-    @Transactional(rollbackFor = Exception.class)
-    public void addEmbeddingTokens(String userId, long tokens, String reason, String remark) {
-        if (tokens <= 0) {
-            throw new CustomException("增加的 Token 数量必须大于 0", HttpStatus.BAD_REQUEST);
+        // 先取得可能需要承接的旧值，再按用户、LLM、Embedding 的固定顺序加锁，锁内只访问账本。
+        String llmLegacy = llmTokens > 0 ? legacyBalance(userId, UserTokenRecord.TokenType.LLM) : null;
+        String embeddingLegacy = embeddingTokens > 0 ? legacyBalance(userId, UserTokenRecord.TokenType.EMBEDDING) : null;
+        User account = lockAccount(userId);
+        if (llmTokens > 0) {
+            credit(userId, account, UserTokenRecord.TokenType.LLM, llmLegacy, llmTokens, reason, remark);
         }
+        if (embeddingTokens > 0) {
+            credit(userId, account, UserTokenRecord.TokenType.EMBEDDING, embeddingLegacy, embeddingTokens, reason, remark);
+        }
+    }
 
-        String key = buildEmbeddingTokenKey(userId);
-        Long currentBalance = getEmbeddingTokenBalance(userId);
-        Long balanceAfter = safeAddTokenBalance(currentBalance, tokens);
-        // 记录 Token 增加
-        recordTokenIncrease(userId, UserTokenRecord.TokenType.EMBEDDING, tokens, currentBalance, balanceAfter, reason, remark);
-
-        stringRedisTemplate.opsForValue().increment(key, tokens);
-        logger.info("用户 {} 增加 Embedding Token: {}, 当前余额：{}", userId, tokens, balanceAfter);
+    private void credit(String userId, User account, UserTokenRecord.TokenType type, String legacy,
+                        long tokens, String reason, String remark) {
+        long before = currentBalance(userId, type, account, legacy, true);
+        long after = safeAddTokenBalance(before, tokens);
+        recordCreditOrOpeningBalance(userId, type, tokens, before, after, reason, remark);
     }
 
     private Long safeAddTokenBalance(Long currentBalance, long tokens) {
@@ -324,30 +227,6 @@ public class UserTokenService {
         } catch (ArithmeticException e) {
             throw new CustomException("Token 余额超过系统上限", HttpStatus.BAD_REQUEST);
         }
-    }
-
-    /**
-     * 检查用户是否有足够的 LLM Token
-     *
-     * @param userId 用户 ID
-     * @param tokens 需要的 token 数量
-     * @return true-余额充足，false-余额不足
-     */
-    public boolean hasEnoughLlmTokens(String userId, int tokens) {
-        Long balance = getLlmTokenBalance(userId);
-        return balance >= tokens;
-    }
-
-    /**
-     * 检查用户是否有足够的 Embedding Token
-     *
-     * @param userId 用户 ID
-     * @param tokens 需要的 token 数量
-     * @return true-余额充足，false-余额不足
-     */
-    public boolean hasEnoughEmbeddingTokens(String userId, int tokens) {
-        Long balance = getEmbeddingTokenBalance(userId);
-        return balance >= tokens;
     }
 
     /**
@@ -364,60 +243,21 @@ public class UserTokenService {
         return EMBEDDING_TOKEN_KEY_PREFIX + userId;
     }
 
-    private long resolveInitToken(String userId, UsageQuotaProperties.DailyTokenQuota quota) {
-        long adminInitTokens = quota.getAdminInitTokens();
-        if (adminInitTokens > 0 && isAdminUser(userId)) {
-            return adminInitTokens;
-        }
-        return quota.getInitTokens();
-    }
-
-    private boolean isAdminUser(String userId) {
-        if (StringUtils.isBlank(userId)) {
-            return false;
-        }
-        try {
-            return userRepository.findById(Long.parseLong(userId))
-                    .map(User::getRole)
-                    .filter(User.Role.ADMIN::equals)
-                    .isPresent();
-        } catch (NumberFormatException e) {
-            logger.debug("用户 ID 不是数字，跳过管理员初始额度判断: {}", userId);
-            return false;
-        }
-    }
-
-    /**
-     * 记录 Token 增加
-     */
-    private void recordTokenIncrease(String userId,
+    // 任何写账异常都必须上抛，防止订单已成功但用户流水缺失。
+    private void recordCreditOrOpeningBalance(String userId,
                                      UserTokenRecord.TokenType tokenType,
                                      Long amount,
                                      Long balanceBefore,
                                      Long balanceAfter,
                                      String reason,
                                      String remark) {
-        try {
-            recordTokenIncreaseOrThrow(userId, tokenType, amount, balanceBefore, balanceAfter, reason, remark);
-        } catch (Exception e) {
-            logger.error("记录 Token 增加失败：userId={}, type={}, amount={}", userId, tokenType, amount, e);
-        }
-    }
-
-    // 赠送等需要账实一致的路径用这个变体：写账失败上抛由调用方补偿
-    private void recordTokenIncreaseOrThrow(String userId,
-                                            UserTokenRecord.TokenType tokenType,
-                                            Long amount,
-                                            Long balanceBefore,
-                                            Long balanceAfter,
-                                            String reason,
-                                            String remark) {
         UserTokenRecord record = new UserTokenRecord();
         record.setUserId(userId);
         record.setRecordDate(LocalDate.now());
         record.setTokenType(tokenType);
-        record.setChangeType(UserTokenRecord.ChangeType.INCREASE);
-        record.setAmount(amount);
+        // 旧余额为负时用借方期初记录承接，数量按表约定始终为非负数，不增加请求次数。
+        record.setChangeType(amount < 0 ? UserTokenRecord.ChangeType.CONSUME : UserTokenRecord.ChangeType.INCREASE);
+        record.setAmount(Math.absExact(amount));
         record.setBalanceBefore(balanceBefore);
         record.setBalanceAfter(balanceAfter);
         record.setReason(reason == null ? "" : reason);
@@ -425,7 +265,7 @@ public class UserTokenService {
         record.setRequestCount(0L);
 
         userTokenRecordRepository.save(record);
-        logger.debug("记录 Token 增加：userId={}, type={}, amount={}", userId, tokenType, amount);
+        logger.debug("记录 Token 调整：userId={}, type={}, amount={}", userId, tokenType, amount);
     }
 
     /**
@@ -436,41 +276,25 @@ public class UserTokenService {
                                     Integer amount,
                                     Long balanceBefore,
                                     Long balanceAfter) {
-        try {
-            LocalDate today = LocalDate.now();
-
-            // 查找当天已存在的消耗记录
-            userTokenRecordRepository.findByUserIdAndRecordDateAndTokenTypeAndChangeType(
-                    userId, today, tokenType, UserTokenRecord.ChangeType.CONSUME
-            ).ifPresentOrElse(
-                    // 如果存在，则累加数量和请求次数
-                    existingRecord -> {
-                        existingRecord.setAmount(existingRecord.getAmount() + amount);
-                        existingRecord.setBalanceAfter(balanceAfter);
-                        existingRecord.setRequestCount(existingRecord.getRequestCount() + 1);
-                        userTokenRecordRepository.save(existingRecord);
-                        logger.debug("更新 Token 消耗记录：userId={}, type={}, totalAmount={}, totalRequestCount={}",
-                                userId, tokenType, existingRecord.getAmount(), existingRecord.getRequestCount());
-                    },
-                    // 如果不存在，则创建新记录
-                    () -> {
-                        UserTokenRecord record = new UserTokenRecord();
-                        record.setUserId(userId);
-                        record.setRecordDate(today);
-                        record.setTokenType(tokenType);
-                        record.setChangeType(UserTokenRecord.ChangeType.CONSUME);
-                        record.setAmount((long) amount);
-                        record.setBalanceBefore(balanceBefore);
-                        record.setBalanceAfter(balanceAfter);
-                        record.setReason("对话使用");
-                        record.setRequestCount(1L);
-                        userTokenRecordRepository.save(record);
-                        logger.debug("新建 Token 消耗记录：userId={}, type={}, amount={}", userId, tokenType, amount);
-                    }
-            );
-        } catch (Exception e) {
-            logger.error("记录 Token 消耗失败：userId={}, type={}, amount={}", userId, tokenType, amount, e);
-        }
+        LocalDate today = LocalDate.now();
+        UserTokenRecord record = userTokenRecordRepository.findByUserIdAndRecordDateAndTokenTypeAndChangeType(
+                userId, today, tokenType, UserTokenRecord.ChangeType.CONSUME
+        ).orElseGet(() -> {
+            UserTokenRecord initial = new UserTokenRecord();
+            initial.setUserId(userId);
+            initial.setRecordDate(today);
+            initial.setTokenType(tokenType);
+            initial.setChangeType(UserTokenRecord.ChangeType.CONSUME);
+            initial.setAmount(0L);
+            initial.setBalanceBefore(balanceBefore);
+            initial.setReason("对话使用");
+            return initial;
+        });
+        // 当日首笔保留初始快照，后续只累计用量、次数并刷新末次余额。
+        record.setAmount(Math.addExact(record.getAmount(), amount.longValue()));
+        record.setRequestCount(Math.incrementExact(record.getRequestCount()));
+        record.setBalanceAfter(balanceAfter);
+        userTokenRecordRepository.save(record);
     }
 
     /**
@@ -485,34 +309,6 @@ public class UserTokenService {
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt", "recordDate"));
         Page<UserTokenRecord> recordPage = userTokenRecordRepository.findByUserIdOrderByRecordDateDesc(userId, pageable);
         return recordPage;
-    }
-
-    public Long getUserLlmTotalIncreaseTokens(String userId) {
-        return getUserTotalIncreaseTokens(userId, UserTokenRecord.TokenType.LLM);
-    }
-
-    public Long getUserEmbeddingTotalIncreaseTokens(String userId) {
-        return getUserTotalIncreaseTokens(userId, UserTokenRecord.TokenType.EMBEDDING);
-    }
-
-    /**
-     * 获取用户总 Token 增加量
-     *
-     * @param userId 用户 ID
-     * @param tokenType Token 类型
-     * @return 总 Token 增加量
-     */
-    public Long getUserTotalIncreaseTokens(String userId, UserTokenRecord.TokenType tokenType) {
-        return userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
-                userId, tokenType, UserTokenRecord.ChangeType.INCREASE
-        );
-    }
-
-
-    // 用户的每天对话次数
-    public long getUserDailyChatCount(String userId, LocalDate day) {
-        Optional<UserDailyChatCount> record = userDailyChatCountRepository.findByUserIdAndRecordDate(userId, day);
-        return record.map(UserDailyChatCount::getChatRequestCount).orElse(0L);
     }
 
     /**
@@ -548,8 +344,7 @@ public class UserTokenService {
     /**
      * 批量读取用户余额与请求次数计数器：每用户 4 个 key 合并为一次 MGET（按批分片）。
      * 远端 Redis 走隧道时单次往返数百毫秒，批量读取把 N 个用户的几十次串行往返压缩为每批一次。
-     * 余额 key 缺失且对应额度启用时，回退到单用户初始化路径（首次访问赠送初始额度并落库）；
-     * 额度停用时不触发初始化，与旧版逐用户视图的语义一致。
+     * 只读看板用此结果兼容旧账号。缺键时仅展示首次可用额度，不写赠送、不回填。
      */
     public UserUsageCounters getUserUsageCounters(List<String> userIds) {
         Map<String, Long> llmBalances = new HashMap<>();
@@ -572,14 +367,23 @@ public class UserTokenService {
                 keys.add(buildQuotaKey("embedding", userId));
             }
             List<String> values = stringRedisTemplate.opsForValue().multiGet(keys);
+            boolean hasAdminGrant = usageQuotaProperties.getLlm().getAdminInitTokens() > 0
+                    || usageQuotaProperties.getEmbedding().getAdminInitTokens() > 0;
+            List<Long> ids = hasAdminGrant ? batch.stream().filter(id -> id.matches("[0-9]{1,18}"))
+                    .map(Long::valueOf).toList() : List.of();
+            var admins = ids.isEmpty() ? java.util.Set.<String>of() : userRepository.findIdsByIdInAndRole(ids, User.Role.ADMIN)
+                    .stream().map(String::valueOf).collect(java.util.stream.Collectors.toSet());
 
             for (int i = 0; i < batch.size(); i++) {
                 String userId = batch.get(i);
                 int offset = i * KEYS_PER_USER;
                 String rawLlmBalance = getValueAt(values, offset);
                 String rawEmbeddingBalance = getValueAt(values, offset + 1);
-                long llmBalance = resolveLlmBalanceFromBatch(userId, rawLlmBalance, llmEnabled);
-                long embeddingBalance = resolveEmbeddingBalanceFromBatch(userId, rawEmbeddingBalance, embeddingEnabled);
+                boolean admin = admins.contains(userId);
+                long llmBalance = llmEnabled && rawLlmBalance == null
+                        ? initialBalance(usageQuotaProperties.getLlm(), admin) : parseCounter(rawLlmBalance);
+                long embeddingBalance = embeddingEnabled && rawEmbeddingBalance == null
+                        ? initialBalance(usageQuotaProperties.getEmbedding(), admin) : parseCounter(rawEmbeddingBalance);
                 llmBalances.put(userId, llmBalance);
                 embeddingBalances.put(userId, embeddingBalance);
                 String rawLlmRequestCount = getValueAt(values, offset + 2);
@@ -593,26 +397,6 @@ public class UserTokenService {
 
     private String getValueAt(List<String> values, int index) {
         return values == null ? null : values.get(index);
-    }
-
-    private long resolveLlmBalanceFromBatch(String userId, String rawValue, boolean enabled) {
-        if (!StringUtils.isBlank(rawValue)) {
-            return parseCounter(rawValue);
-        }
-        if (!enabled) {
-            return 0L;
-        }
-        return getLlmTokenBalance(userId);
-    }
-
-    private long resolveEmbeddingBalanceFromBatch(String userId, String rawValue, boolean enabled) {
-        if (!StringUtils.isBlank(rawValue)) {
-            return parseCounter(rawValue);
-        }
-        if (!enabled) {
-            return 0L;
-        }
-        return getEmbeddingTokenBalance(userId);
     }
 
     // 批量查询分片上限：防止 MGET 阻塞 Redis 单线程、IN 列表过长拖慢 MySQL
@@ -667,7 +451,6 @@ public class UserTokenService {
                 );
     }
 
-
     /**
      * 根据类型查询每日统计数据
      */
@@ -697,7 +480,6 @@ public class UserTokenService {
      */
     public List<UserTokenRecord> getLowBalanceUsers(UserTokenRecord.TokenType tokenType,
                                                     long minBalance) {
-        // 直接使用 Repository 的 JPQL 子查询方法
         return userTokenRecordRepository.findUsersWithLowBalance(tokenType, minBalance);
     }
 }

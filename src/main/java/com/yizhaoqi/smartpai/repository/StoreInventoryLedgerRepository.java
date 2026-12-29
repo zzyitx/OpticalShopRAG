@@ -11,8 +11,6 @@ import java.util.List;
 
 public interface StoreInventoryLedgerRepository extends JpaRepository<StoreInventoryLedger, Long> {
 
-    List<StoreInventoryLedger> findByProductSkuOrderByOperatedAtDesc(String productSku);
-
     @Query("""
             select ledger from StoreInventoryLedger ledger
             where (:productSku is null or lower(ledger.productSku) = lower(:productSku))

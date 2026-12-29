@@ -39,7 +39,6 @@ const rules = computed<RuleRecord>(() => {
 
 async function handleSubmit() {
   await validate();
-  // request to reset password
   window.$message?.success($t('page.login.common.validateSuccess'));
 }
 </script>
@@ -78,5 +77,3 @@ async function handleSubmit() {
     </NSpace>
   </NForm>
 </template>
-
-<style scoped></style>

@@ -24,9 +24,6 @@ public class QuotaConfiguration {
 
     /**
      * 根据实际的配置，启用对应的服务
-     * @param stringRedisTemplate
-     * @param userTokenService
-     * @return
      */
     @Bean
     public UsageQuotaService usageQuotaService(StringRedisTemplate stringRedisTemplate,
@@ -40,10 +37,6 @@ public class QuotaConfiguration {
 
     /**
      * 根据实际的配置，启用对应服务
-     * @param userRepository
-     * @param usageQuotaService
-     * @param userTokenService
-     * @return
      */
     @Bean
     public UsageDashboardService usageBalanceQuotaService(UserRepository userRepository,

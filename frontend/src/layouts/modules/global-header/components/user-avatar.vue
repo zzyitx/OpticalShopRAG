@@ -78,5 +78,3 @@ function handleDropdown(key: DropdownKey) {
     </div>
   </NDropdown>
 </template>
-
-<style scoped></style>

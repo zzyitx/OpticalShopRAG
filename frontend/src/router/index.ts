@@ -22,7 +22,6 @@ export const router = createRouter({
   routes: createBuiltinVueRoutes()
 });
 
-/** Setup Vue Router */
 export async function setupRouter(app: App) {
   app.use(router);
   createRouterGuard(router);

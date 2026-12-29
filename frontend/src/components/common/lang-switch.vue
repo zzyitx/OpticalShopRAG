@@ -7,11 +7,8 @@ defineOptions({
 });
 
 interface Props {
-  /** Current language */
   lang: App.I18n.LangType;
-  /** Language options */
   langOptions: App.I18n.LangOption[];
-  /** Show tooltip */
   showTooltip?: boolean;
 }
 
@@ -45,5 +42,3 @@ function changeLang(lang: App.I18n.LangType) {
     </div>
   </NDropdown>
 </template>
-
-<style scoped></style>

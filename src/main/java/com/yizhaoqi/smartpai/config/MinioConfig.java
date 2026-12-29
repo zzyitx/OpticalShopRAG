@@ -22,7 +22,6 @@ public class MinioConfig {
     @Value("${minio.publicUrl}")
     private String publicUrl;
 
-
     @Bean
     public MinioClient minioClient() {
         return MinioClient.builder()
@@ -31,8 +30,4 @@ public class MinioConfig {
                 .build();
     }
 
-    @Bean
-    public String minioPublicUrl() {
-        return publicUrl;
-    }
 }

@@ -14,5 +14,3 @@ const { bool: show, toggle } = useBoolean();
   </ButtonIcon>
   <SearchModal v-model:show="show" />
 </template>
-
-<style lang="scss" scoped></style>

@@ -167,9 +167,7 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
     cacheThemeSettings();
   });
 
-  // watch store
   scope.run(() => {
-    // watch dark mode
     watch(
       darkMode,
       val => {
@@ -198,7 +196,6 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
     );
   });
 
-  /** On scope dispose */
   onScopeDispose(() => {
     scope.stop();
   });

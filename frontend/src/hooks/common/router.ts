@@ -16,8 +16,6 @@ export function useRouterPush(inSetup = true) {
 
   const routerPush = router.push;
 
-  const routerBack = router.back;
-
   async function routerPushByKey(key: RouteKey, options?: App.Global.RouterPushOptions) {
     const { query, params } = options || {};
 
@@ -77,11 +75,6 @@ export function useRouterPush(inSetup = true) {
     return routerPushByKey('login', options);
   }
 
-  /**
-   * Toggle login module
-   *
-   * @param module
-   */
   async function toggleLoginModule(module: UnionKey.LoginModule) {
     const query = route.value.query as Record<string, string>;
 
@@ -105,7 +98,6 @@ export function useRouterPush(inSetup = true) {
 
   return {
     routerPush,
-    routerBack,
     routerPushByKey,
     routerPushByKeyWithMetaQuery,
     toLogin,

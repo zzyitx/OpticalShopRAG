@@ -11,6 +11,19 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
   const list = ref<Api.Chat.Message[]>([]);
   const sessions = ref<Api.Chat.ConversationSession[]>([]);
   const sessionsLoading = ref(false);
+  const messagesLoading = ref(false);
+  const generating = computed(() => {
+    const latest = list.value.at(-1);
+    return latest?.role === 'assistant' && ['pending', 'loading'].includes(latest.status || '');
+  });
+  const switching = ref(false);
+  const archived = computed(() =>
+    sessions.value.some(s => s.conversationId === conversationId.value && s.status === 'ARCHIVED')
+  );
+  let historyRequest = 0;
+  let sessionsRequest = 0;
+  let selection = 0;
+  let queuedSession = '';
   const activeTab = ref<'active' | 'archived'>('active');
 
   const store = useAuthStore();
@@ -61,19 +74,21 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
   }
 
   function upsertGenerationSnapshot(snapshot: Api.Chat.GenerationSnapshot | null) {
-    if (!snapshot) {
+    if (!snapshot || (conversationId.value && snapshot.conversationId !== conversationId.value)) {
       return;
     }
-    conversationId.value = snapshot.conversationId || conversationId.value;
+    if (!conversationId.value) conversationId.value = snapshot.conversationId;
 
     const assistantIndex = findAssistantIndexByGenerationId(snapshot.generationId);
     const nextStatus = mapGenerationStatus(snapshot.status);
 
+    if (assistantIndex < 0 && generating.value) return;
     if (assistantIndex >= 0) {
       const assistant = list.value[assistantIndex];
+      // 已完成的本地回复不能被更早发出的轮询或重连快照覆盖。
+      if (assistant.status === 'finished' || assistant.status === 'error') return;
       assistant.content = snapshot.content || assistant.content || '';
       assistant.status = nextStatus;
-      assistant.generationId = snapshot.generationId;
       assistant.conversationId = snapshot.conversationId;
       assistant.timestamp ||= snapshot.updatedAt;
       if (snapshot.referenceMappings && Object.keys(snapshot.referenceMappings).length > 0) {
@@ -124,75 +139,115 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
   }
 
   async function syncGenerationAfterReconnect() {
-    const pendingGenerationId = getPendingGenerationId();
-    if (pendingGenerationId) {
-      upsertGenerationSnapshot(await fetchGenerationSnapshot(pendingGenerationId));
-      return;
-    }
-    upsertGenerationSnapshot(await fetchActiveGenerationSnapshot());
+    const current = selection;
+    const pending = getPendingGenerationId();
+    const snapshot = pending ? await fetchGenerationSnapshot(pending) : await fetchActiveGenerationSnapshot();
+    if (current !== selection || switching.value || !snapshot) return;
+    if (pending !== getPendingGenerationId() || messagesLoading.value) return;
+    upsertGenerationSnapshot(snapshot);
   }
 
-  // ---- Session management ----
-
-  async function loadSessions() {
+  async function loadSessions(preferredId?: string) {
+    sessionsRequest += 1;
+    const seq = sessionsRequest;
     sessionsLoading.value = true;
     const { error, data } = await request<Api.Chat.ConversationSession[]>({
       url: 'users/conversations'
     });
-    if (!error && data) {
-      sessions.value = data;
-      // Auto-select first active session if none is active
-      if (!conversationId.value) {
-        const firstActive = data.find(s => s.status === 'ACTIVE');
-        if (firstActive) {
-          await switchSession(firstActive.conversationId);
-        }
-      }
-    }
+    if (seq !== sessionsRequest) return;
     sessionsLoading.value = false;
+    if (error || !data) return;
+    sessions.value = data;
+    if (!conversationId.value && !switching.value && !list.value.length) {
+      const firstActive =
+        data.find(s => s.status === 'ACTIVE' && s.conversationId === preferredId) ??
+        data.find(s => s.status === 'ACTIVE');
+      if (firstActive) await switchSession(firstActive.conversationId);
+    }
+  }
+
+  function selectConversation(id: string) {
+    historyRequest += 1;
+    messagesLoading.value = false;
+    conversationId.value = id;
+    list.value = [];
   }
 
   async function createNewSession() {
+    if (switching.value) return false;
+    selection += 1;
+    const seq = selection;
+    switching.value = true;
     const { error, data } = await request<Api.Chat.ConversationSession>({
       url: 'users/conversations',
       method: 'POST'
     });
-    if (!error && data) {
-      conversationId.value = data.conversationId;
-      list.value = [];
-      await loadSessions();
+    if (seq !== selection) return false;
+    switching.value = false;
+    const next = queuedSession;
+    queuedSession = '';
+    if (error || !data) {
+      if (next) await switchSession(next);
+      return false;
     }
-    return !error;
+    activeTab.value = 'active';
+    selectConversation(data.conversationId);
+    if (next) await switchSession(next);
+    await loadSessions();
+    return true;
   }
 
-  async function switchSession(targetConversationId: string) {
-    if (targetConversationId === conversationId.value) {
+  async function switchSession(targetConversationId: string): Promise<void> {
+    // 切换接口会修改服务端的当前会话。串行提交，只保留等待期间最后一次点击。
+    if (switching.value) {
+      queuedSession = targetConversationId;
       return;
     }
-    const { error } = await request({
-      url: `users/conversations/${targetConversationId}/switch`,
-      method: 'PUT'
-    });
-    if (error) {
-      return;
+    if (targetConversationId === conversationId.value) return;
+    selection += 1;
+    const seq = selection;
+    const target = sessions.value.find(s => s.conversationId === targetConversationId);
+    // 归档会话只读，不能把服务端后续发送的目标切到归档记录。
+    if (target?.status !== 'ARCHIVED') {
+      switching.value = true;
+      const { error } = await request({
+        url: `users/conversations/${targetConversationId}/switch`,
+        method: 'PUT'
+      });
+      if (seq !== selection) return;
+      switching.value = false;
+      const next = queuedSession;
+      queuedSession = '';
+      if (!error) selectConversation(targetConversationId);
+      if (next && next !== conversationId.value) {
+        await switchSession(next);
+        if (conversationId.value !== targetConversationId) return;
+      }
+      if (error) return;
+    } else {
+      selectConversation(targetConversationId);
     }
-    conversationId.value = targetConversationId;
-    list.value = [];
-    await loadMessages(targetConversationId);
+    await loadMessages();
   }
 
-  async function loadMessages(targetConversationId?: string) {
-    const cid = targetConversationId || conversationId.value;
-    if (!cid) {
-      return;
-    }
+  async function loadMessages(range?: [number, number] | null) {
+    const cid = conversationId.value;
+    if (!cid || generating.value) return;
+    historyRequest += 1;
+    const seq = historyRequest;
+    messagesLoading.value = true;
     const { error, data } = await request<Api.Chat.Message[]>({
       url: 'users/conversation',
-      params: { conversationId: cid }
+      params: {
+        conversationId: cid,
+        start_date: range ? dayjs(range[0]).format('YYYY-MM-DD') : undefined,
+        end_date: range ? dayjs(range[1]).format('YYYY-MM-DD') : undefined
+      }
     });
-    if (!error && data) {
-      list.value = data;
-    }
+    // A → B → A 和同一会话快速改筛选条件时，仅凭会话编号无法排除旧响应。
+    if (seq !== historyRequest || cid !== conversationId.value) return;
+    messagesLoading.value = false;
+    if (!error && data && !generating.value) list.value = data;
   }
 
   async function archiveSession(targetConversationId: string) {
@@ -201,11 +256,13 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
       method: 'PUT'
     });
     if (!error) {
-      await loadSessions();
       if (targetConversationId === conversationId.value) {
-        list.value = [];
-        conversationId.value = '';
+        selection += 1;
+        switching.value = false;
+        queuedSession = '';
+        selectConversation('');
       }
+      await loadSessions();
     }
   }
 
@@ -215,7 +272,13 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
       method: 'PUT'
     });
     if (!error) {
-      await loadSessions();
+      if (targetConversationId === conversationId.value) {
+        selectConversation('');
+        activeTab.value = 'active';
+        await loadSessions(targetConversationId);
+      } else {
+        await loadSessions();
+      }
     }
   }
 
@@ -233,13 +296,17 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
     return `/proxy-ws/chat/${encodeURIComponent(token)}`;
   });
 
+  // 相同文本可以是两个独立分片，按每次 message 事件分发，不能监听字符串值变化。
+  const wsData = shallowRef<MessageEvent>();
   const {
     status: wsStatus,
-    data: wsData,
     send: rawWsSend,
     open: rawWsOpen,
     close: rawWsClose
   } = useWebSocket(socketUrl, {
+    onMessage: (_, event) => {
+      wsData.value = event;
+    },
     immediate: false,
     autoConnect: false,
     heartbeat: {
@@ -250,12 +317,7 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
     },
     autoReconnect: {
       retries: () => allowReconnect.value,
-      delay: 1500,
-      onFailed: () => {
-        if (allowReconnect.value && socketUrl.value) {
-          window.$message?.warning('WebSocket 重连失败，请检查网络或刷新页面后重试');
-        }
-      }
+      delay: 1500
     },
     onConnected: () => {
       allowReconnect.value = true;
@@ -340,9 +402,14 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
   function handleAuthReset() {
     clearRateLimitCountdown();
     resetConnectionState();
-    conversationId.value = '';
+    selection += 1;
+    sessionsRequest += 1;
+    sessionsLoading.value = false;
+    switching.value = false;
+    queuedSession = '';
+    selectConversation('');
+    wsData.value = undefined;
     input.value = { message: '' };
-    list.value = [];
     sessions.value = [];
     wsClose(1000, 'auth-reset');
   }
@@ -364,7 +431,7 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
   watch(wsData, val => {
     if (!val) return;
     try {
-      const data = JSON.parse(val);
+      const data = JSON.parse(val.data);
       if (data.type === 'connection' && data.sessionId) {
         handshakeConfirmed.value = true;
         sessionId.value = data.sessionId;
@@ -378,9 +445,6 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
   const scrollToBottom = ref<null | (() => void)>(null);
   const isRateLimited = computed(() => rateLimitRemainingSeconds.value > 0);
   const connectionStatus = computed(() => {
-    if (wsStatus.value === 'OPEN') {
-      return 'OPEN';
-    }
     if (wsStatus.value === 'CONNECTING' && handshakeConfirmed.value) {
       return 'RECONNECTING';
     }
@@ -393,6 +457,10 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
     list,
     sessions,
     sessionsLoading,
+    messagesLoading,
+    generating,
+    switching,
+    archived,
     activeTab,
     filteredSessions,
     connectionStatus,

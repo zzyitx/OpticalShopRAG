@@ -134,9 +134,6 @@ public class FileTypeValidationService {
      * @return 小写的文件扩展名，如果没有扩展名则返回null
      */
     private String extractFileExtension(String fileName) {
-        if (fileName == null || fileName.trim().isEmpty()) {
-            return null;
-        }
 
         int lastDotIndex = fileName.lastIndexOf('.');
         if (lastDotIndex == -1 || lastDotIndex == fileName.length() - 1) {
@@ -153,9 +150,6 @@ public class FileTypeValidationService {
      * @return 文件类型描述
      */
     private String getFileTypeDescription(String extension) {
-        if (extension == null) {
-            return "unknown";
-        }
 
         // 根据文件扩展名返回文件类型
         switch (extension.toLowerCase()) {

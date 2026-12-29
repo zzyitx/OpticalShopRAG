@@ -403,9 +403,6 @@ public class ModelProviderConfigService {
             return null;
         }
         String normalized = rawBaseUrl.trim();
-        while (normalized.endsWith("/")) {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
 
         boolean changed;
         do {

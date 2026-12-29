@@ -49,5 +49,3 @@ defineSlots<Slots>();
     <slot name="suffix"></slot>
   </div>
 </template>
-
-<style scoped></style>

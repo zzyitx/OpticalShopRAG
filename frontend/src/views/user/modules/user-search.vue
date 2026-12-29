@@ -65,5 +65,3 @@ onBeforeUnmount(clearKeywordSearchTimer);
     </NForm>
   </NCard>
 </template>
-
-<style scoped></style>

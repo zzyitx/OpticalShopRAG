@@ -301,9 +301,7 @@ declare namespace App {
         updateCancel: string;
       };
       common: {
-        action: string;
         add: string;
-        addSuccess: string;
         backToHome: string;
         batchDelete: string;
         cancel: string;
@@ -311,45 +309,23 @@ declare namespace App {
         check: string;
         expandColumn: string;
         columnSetting: string;
-        config: string;
         confirm: string;
-        delete: string;
         deleteSuccess: string;
         confirmDelete: string;
-        edit: string;
-        warning: string;
         error: string;
-        index: string;
         keywordSearch: string;
         logout: string;
         logoutConfirm: string;
         lookForward: string;
-        modify: string;
-        modifySuccess: string;
         noData: string;
-        operate: string;
-        pleaseCheckValue: string;
         refresh: string;
-        reset: string;
         search: string;
         switch: string;
         tip: string;
-        trigger: string;
-        update: string;
-        updateSuccess: string;
-        userCenter: string;
         yesOrNo: {
           yes: string;
           no: string;
         };
-      };
-      request: {
-        logout: string;
-        logoutMsg: string;
-        logoutWithModal: string;
-        logoutWithModalMsg: string;
-        refreshToken: string;
-        tokenExpired: string;
       };
       theme: {
         themeSchema: { title: string } & Record<UnionKey.ThemeScheme, string>;
@@ -425,8 +401,6 @@ declare namespace App {
             passwordPlaceholder: string;
             confirmPasswordPlaceholder: string;
             inviteCodePlaceholder: string;
-            codeLogin: string;
-            confirm: string;
             back: string;
             validateSuccess: string;
             loginSuccess: string;
@@ -435,12 +409,6 @@ declare namespace App {
           pwdLogin: {
             title: string;
             rememberMe: string;
-            forgetPassword: string;
-            register: string;
-            otherAccountLogin: string;
-            otherLoginMode: string;
-            superAdmin: string;
-            admin: string;
             user: string;
           };
           codeLogin: {
@@ -483,8 +451,6 @@ declare namespace App {
         fullscreen: string;
         fullscreenExit: string;
         reload: string;
-        collapse: string;
-        expand: string;
         pin: string;
         unpin: string;
       };
@@ -550,16 +516,6 @@ declare namespace App {
       message: string;
       /** The backend service response data */
       data: T;
-    };
-
-    /** The demo backend service response data */
-    type DemoResponse<T = unknown> = {
-      /** The backend service response code */
-      status: string;
-      /** The backend service response message */
-      message: string;
-      /** The backend service response data */
-      result: T;
     };
   }
 }

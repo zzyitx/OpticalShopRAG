@@ -65,9 +65,6 @@ public class RechargeOrder {
     @UpdateTimestamp
     private LocalDateTime updatedAt; // 更新时间
 
-    /**
-     * 订单状态枚举
-     */
     public enum OrderStatus {
         NOT_PAY,      // 待支付
         PAYING,       // 支付中

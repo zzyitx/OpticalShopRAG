@@ -1,4 +1,5 @@
-import type { AxiosResponse } from 'axios';
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { AxiosError } from 'axios';
 import type { RequestOption } from '@sa/axios';
 import { BACKEND_ERROR_CODE, createFlatRequest } from '@sa/axios';
 import { useAuthStore } from '@/store/modules/auth';
@@ -10,6 +11,11 @@ import type { RequestInstanceState } from './type';
 const isHttpProxy = import.meta.env.DEV && import.meta.env.VITE_HTTP_PROXY === 'Y';
 const { baseURL } = getServiceBaseURL(import.meta.env, isHttpProxy);
 const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+const backendErrorCodes = new Set<string>([
+  BACKEND_ERROR_CODE,
+  AxiosError.ERR_BAD_REQUEST,
+  AxiosError.ERR_BAD_RESPONSE
+]);
 
 // 本地通过 SSH 连接远端依赖时允许调整等待时间，避免成功响应被客户端提前中断。
 function resolveRequestTimeout() {
@@ -23,6 +29,41 @@ function resolveRequestTimeout() {
 
 const requestTimeout = resolveRequestTimeout();
 
+// 这些标记仅保留在 Axios 配置中，重试时沿用原始请求的登录会话，不发送给服务端。
+interface SessionConfig extends InternalAxiosRequestConfig {
+  sessionVersion?: number;
+  retriedAfterRefresh?: boolean;
+}
+
+function isCurrentSession(config: SessionConfig) {
+  return config.sessionVersion === useAuthStore().sessionVersion;
+}
+
+function usesCurrentToken(config: SessionConfig) {
+  const sent = config.headers.get('Authorization');
+  return Boolean(sent) && sent === getAuthorization();
+}
+
+// 同一请求最多重试一次，刷新接口不能等待它自己的续签结果。
+function canRefresh(config: SessionConfig) {
+  return (
+    config.url !== '/auth/refreshToken' &&
+    !config.retriedAfterRefresh &&
+    Boolean(config.headers.get('Authorization')) &&
+    Boolean(getAuthorization())
+  );
+}
+
+// 业务失败与 HTTP 4xx、5xx 都优先展示接口文案。网络异常沿用客户端的具体错误。
+function resolveRequestError(error: AxiosError<App.Service.Response>) {
+  if (!error.code || !backendErrorCodes.has(error.code)) {
+    return { message: error.message, backendErrorCode: '' };
+  }
+  const data = error.response?.data;
+  const fallback = error.code === BACKEND_ERROR_CODE ? '请求失败，请稍后重试' : error.message;
+  return { message: normalizeBackendMessage(data?.message || fallback), backendErrorCode: String(data?.code ?? '') };
+}
+
 function getFlatRequest(options: Partial<RequestOption<App.Service.Response>> = {}) {
   const request = createFlatRequest<App.Service.Response, RequestInstanceState>(
     {
@@ -30,30 +71,28 @@ function getFlatRequest(options: Partial<RequestOption<App.Service.Response>> = 
       timeout: requestTimeout
     },
     {
-      async onRequest(config) {
-        const Authorization = getAuthorization();
-        Object.assign(config.headers, { Authorization });
-
+      onRequest(config: SessionConfig) {
+        config.sessionVersion ??= useAuthStore().sessionVersion;
+        if (!isCurrentSession(config)) throw new AxiosError('登录会话已切换', AxiosError.ERR_CANCELED, config);
+        config.headers.set('Authorization', getAuthorization());
         return config;
       },
-      onTokenRefresh(newToken) {
-        // 无感知token刷新：自动更新本地存储的token
-        const authStore = useAuthStore();
-        authStore.setToken(newToken);
-        console.log('🔄 Token automatically refreshed');
+      onTokenRefresh(newToken, config) {
+        // 同一旧令牌发出的并行请求也可能先后返回，较晚的旧响应不能覆盖已有续签。
+        if (isCurrentSession(config) && usesCurrentToken(config)) useAuthStore().setToken(newToken);
       },
       isBackendSuccess(response) {
-        // when the backend response code is "0000"(default), it means the request is success
         // to change this logic by yourself, you can modify the `VITE_SERVICE_SUCCESS_CODE` in `.env` file
         return String(response.data.code) === import.meta.env.VITE_SERVICE_SUCCESS_CODE;
       },
       async onBackendFail(response, instance) {
-        console.log('%c [ 👉 onBackendFail 👈 ]-35', 'font-size:16px; background:#3cd735; color:#80ff79;', response);
+        const config: SessionConfig = response.config;
+        if (!isCurrentSession(config)) return null;
         const authStore = useAuthStore();
         const responseCode = String(response.data.code);
 
         function handleLogout() {
-          authStore.resetStore();
+          if (isCurrentSession(config) && usesCurrentToken(config)) authStore.resetStore();
         }
 
         function logoutAndCleanup() {
@@ -95,16 +134,13 @@ function getFlatRequest(options: Partial<RequestOption<App.Service.Response>> = 
           return null;
         }
 
-        // when the backend response code is in `expiredTokenCodes`, it means the token is expired, and refresh token
-        // the api `refreshToken` can not return error code in `expiredTokenCodes`, otherwise it will be a dead loop, should return `logoutCodes` or `modalLogoutCodes`
         const expiredTokenCodes = import.meta.env.VITE_SERVICE_EXPIRED_TOKEN_CODES?.split(',') || [];
-        if (expiredTokenCodes.includes(responseCode)) {
-          const success = await handleExpiredRequest(request.state);
-          if (success) {
-            const Authorization = getAuthorization();
-            Object.assign(response.config.headers, { Authorization });
-
-            return instance.request(response.config) as Promise<AxiosResponse>;
+        if (expiredTokenCodes.includes(responseCode) && canRefresh(config)) {
+          const success =
+            !usesCurrentToken(config) || (await handleExpiredRequest(request.state, authStore.sessionVersion));
+          if (success && isCurrentSession(config)) {
+            config.retriedAfterRefresh = true;
+            return instance.request(config) as Promise<AxiosResponse>;
           }
         }
 
@@ -114,26 +150,14 @@ function getFlatRequest(options: Partial<RequestOption<App.Service.Response>> = 
         return response.data.data;
       },
       onError(error) {
-        // when the request is fail, you can show error message
+        if (error.code === 'ERR_CANCELED' || (error.config && !isCurrentSession(error.config))) return;
 
-        if (error.code === 'ERR_CANCELED') return;
-
-        let message = error.message;
-        let backendErrorCode = '';
-        const backendMessage = error.response?.data?.message;
-
-        // get backend error message and code
-        if (error.code && BACKEND_ERROR_CODE.split(',').includes(error.code)) {
-          message = backendMessage || message;
-          backendErrorCode = String(error.response?.data?.code || '');
-        }
-
-        message = normalizeBackendMessage(message);
+        const { message, backendErrorCode } = resolveRequestError(error);
 
         // 对需要登录的 403 做兜底处理；带业务文案的 403 继续向用户展示具体错误
         if (error.response?.status === 403) {
-          const hasAuthorization = Boolean(getAuthorization());
-          const hasBackendMessage = Boolean(backendMessage);
+          const hasAuthorization = error.config && usesCurrentToken(error.config);
+          const hasBackendMessage = Boolean(error.response.data?.message);
 
           if (hasAuthorization && !hasBackendMessage) {
             const authStore = useAuthStore();
@@ -164,10 +188,3 @@ function getFlatRequest(options: Partial<RequestOption<App.Service.Response>> = 
 }
 
 export const request = getFlatRequest();
-
-// 某些接口不是分页接口，但是需要当作套用分页的页面，故需要对数据结构做转换
-export const fakePaginationRequest = getFlatRequest({
-  transformBackendResponse(response) {
-    return { data: response.data.data };
-  }
-});

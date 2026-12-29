@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
-// 向量化服务类
 @Service
 public class VectorizationService {
 
@@ -29,16 +28,6 @@ public class VectorizationService {
     @Autowired
     private DocumentVectorRepository documentVectorRepository;
 
-    /**
-     * 执行向量化操作
-     * @param fileMd5 文件指纹
-     * @param userId 上传用户ID
-     * @param orgTag 组织标签
-     * @param isPublic 是否公开
-     */
-    public void vectorize(String fileMd5, String userId, String orgTag, boolean isPublic) {
-        vectorizeWithUsage(fileMd5, userId, orgTag, isPublic, userId);
-    }
 
     public void vectorize(String fileMd5, String userId, String orgTag, boolean isPublic, String requesterId) {
         vectorizeWithUsage(fileMd5, userId, orgTag, isPublic, requesterId);
@@ -49,14 +38,11 @@ public class VectorizationService {
             logger.info("开始向量化文件，fileMd5: {}, userId: {}, orgTag: {}, isPublic: {}", 
                        fileMd5, userId, orgTag, isPublic);
                        
-            // 获取文件分块内容
-            List<TextChunk> chunks = fetchTextChunks(fileMd5);
-            if (chunks == null || chunks.isEmpty()) {
-                logger.warn("未找到分块内容，fileMd5: {}", fileMd5);
-                return new VectorizationUsageResult(0, 0, embeddingClient.currentModelVersion());
+            List<TextChunk> chunks = fetchTextChunks(fileMd5, userId);
+            if (chunks.isEmpty()) {
+                throw new IllegalStateException("文档没有可向量化的文本切片");
             }
 
-            // 提取文本内容
             List<String> texts = chunks.stream()
                     .map(TextChunk::getContent)
                     .toList();
@@ -68,6 +54,10 @@ public class VectorizationService {
                     EmbeddingClient.UsageType.UPLOAD
             );
             List<float[]> vectors = embeddingResult.vectors();
+            if (vectors == null || vectors.size() != chunks.size()
+                    || vectors.stream().anyMatch(v -> v == null || v.length == 0)) {
+                throw new IllegalStateException("模型未返回完整的文档向量");
+            }
 
             // 构建 Elasticsearch 文档并存储
             List<EsDocument> esDocuments = IntStream.range(0, chunks.size())
@@ -86,7 +76,9 @@ public class VectorizationService {
                     ))
                     .toList();
 
-            elasticsearchService.bulkIndex(esDocuments); // 批量存储到 Elasticsearch
+            // 新切片和模型输出完整后才替换旧索引。清理失败时禁止追加，以免同一份文档重复命中。
+            elasticsearchService.deleteByFileMd5AndUserId(fileMd5, userId);
+            elasticsearchService.bulkIndex(esDocuments);
 
             logger.info("向量化完成，fileMd5: {}", fileMd5);
             return new VectorizationUsageResult(
@@ -105,17 +97,11 @@ public class VectorizationService {
     }
     
 
-    /**
-     * 获取文件分块内容
-     * @param fileMd5 文件指纹
-     * @return 分块内容列表
-     */
-    // 从数据库获取分块内容
-    private List<TextChunk> fetchTextChunks(String fileMd5) {
-        // 调用 Repository 查询数据
-        List<DocumentVector> vectors = documentVectorRepository.findByFileMd5OrderByChunkIdAsc(fileMd5);
+    private List<TextChunk> fetchTextChunks(String fileMd5, String userId) {
+        // 相同内容的上传者各自拥有独立的切片和权限，不能借用其他人的切片计费或建索引。
+        List<DocumentVector> vectors = documentVectorRepository
+                .findByFileMd5AndUserIdOrderByChunkIdAsc(fileMd5, userId);
 
-        // 转换为 TextChunk 列表
         return vectors.stream()
                 .map(vector -> new TextChunk(
                         vector.getChunkId(),

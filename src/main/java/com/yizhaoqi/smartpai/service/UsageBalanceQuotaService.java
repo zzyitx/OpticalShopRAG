@@ -6,8 +6,6 @@ import com.yizhaoqi.smartpai.model.DailyReqCountStat;
 import com.yizhaoqi.smartpai.model.DailyUsageStat;
 import com.yizhaoqi.smartpai.model.UserTokenIncreaseStat;
 import com.yizhaoqi.smartpai.model.UserTokenRecord;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,8 +19,6 @@ import java.util.Map;
 
 public class UsageBalanceQuotaService extends UsageQuotaService {
 
-    private static final Logger logger = LoggerFactory.getLogger(UsageBalanceQuotaService.class);
-
     private final UserTokenService userTokenService;
 
     public UsageBalanceQuotaService(StringRedisTemplate stringRedisTemplate,
@@ -33,17 +29,17 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         this.userTokenService = userTokenService;
     }
 
+    @Override
     public TokenReservation reserveLlmTokens(String userId, int estimatedPromptTokens, int maxCompletionTokens) {
-        if (!isQuotaManaged(userId)) {
+        if (!isQuotaManaged(userId) || !properties.getLlm().isEnabled()) {
             return TokenReservation.noop("llm", userId);
         }
 
-        int reserveTokens = Math.max(estimatedPromptTokens, 0) + Math.max(maxCompletionTokens, 0);
+        long reserveTokens = (long) Math.max(estimatedPromptTokens, 0) + Math.max(maxCompletionTokens, 0);
         reserveTokens = Math.max(reserveTokens, 1);
 
-        // 检查用户余额是否充足
-        if (!userTokenService.hasEnoughLlmTokens(userId, reserveTokens)) {
-            Long balance = userTokenService.getLlmTokenBalance(userId);
+        long balance = userTokenService.getLlmTokenBalance(userId);
+        if (balance < reserveTokens) {
             throw new RateLimitExceededException(
                     "LLM Token 余额不足，预估需要：" + reserveTokens + ", 当前余额：" + balance, 0);
         }
@@ -57,16 +53,16 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         );
     }
 
+    @Override
     public TokenReservation reserveEmbeddingTokens(String userId, List<String> texts) {
-        if (!isQuotaManaged(userId)) {
+        if (!isQuotaManaged(userId) || !properties.getEmbedding().isEnabled()) {
             return TokenReservation.noop("embedding", userId);
         }
 
         int estimatedTokens = Math.max(estimateEmbeddingTokens(texts), 1);
 
-        // 检查用户余额是否充足
-        if (!userTokenService.hasEnoughEmbeddingTokens(userId, estimatedTokens)) {
-            Long balance = userTokenService.getEmbeddingTokenBalance(userId);
+        long balance = userTokenService.getEmbeddingTokenBalance(userId);
+        if (balance < estimatedTokens) {
             throw new RateLimitExceededException(
                     "Embedding Token 余额不足，预估需要：" + estimatedTokens + ", 当前余额：" + balance, 0);
         }
@@ -81,7 +77,6 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
 
     /**
      * 记录用户聊天请求次数
-     * @param userId
      */
     @Transactional(rollbackFor = Exception.class)
     public void recordChatRequest(String userId) {
@@ -92,52 +87,37 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         userTokenService.updateUserDailyChatCount(userId, LocalDate.now());
     }
 
-    /**
-     * 结算用户的token消耗
-     *
-     * @param reservation
-     * @param actualTokens
-     */
-    @Transactional(rollbackFor = Exception.class)
+    @Override
+    public void abortReservation(TokenReservation reservation) {
+        // 余额模式只在结算时扣款，不向空键返还额度。全网预算仍按原窗口规则回退。
+        if (reservation != null && !reservation.quotaKey().isBlank()) {
+            super.abortReservation(reservation);
+        }
+    }
+
+    @Override
     public void settleReservation(TokenReservation reservation, int actualTokens) {
         if (reservation == null || reservation.noop()) {
             return;
         }
-
-        if (reservation.quotaKey().isBlank()) {
-            if (actualTokens <= 0) {
-                return;
-            }
-
-            // 结算用户的token消耗
-            try {
-                // 更新总的请求次数
-                userTokenService.incrementUserTotalRequestCount(reservation.scope(), reservation.userId());
-
-                // 根据消耗token扣减用户余额
-                if ("llm".equals(reservation.scope())) {
-                    userTokenService.consumeLlmTokens(reservation.userId(), actualTokens);
-                    logger.info("用户 {} 结算 LLM Token: {}, 剩余额度从预留中扣减",
-                            reservation.userId(), actualTokens);
-                } else if ("embedding".equals(reservation.scope())) {
-                    userTokenService.consumeEmbeddingTokens(reservation.userId(), actualTokens);
-                    logger.info("用户 {} 结算 Embedding Token: {}, 剩余额度从预留中扣减",
-                            reservation.userId(), actualTokens);
-                }
-            } catch (Exception e) {
-                logger.error("结算用户 Token 失败：userId={}, scope={}, tokens={}",
-                        reservation.userId(), reservation.scope(), actualTokens, e);
-                throw e;
-            }
-        } else {
+        if (!reservation.quotaKey().isBlank()) {
             super.settleReservation(reservation, actualTokens);
+            return;
+        }
+        if (actualTokens <= 0) {
+            return;
+        }
+        // 用户流水和计数的事务边界统一放在 UserTokenService，单项和组合预留均经过该代理。
+        if ("llm".equals(reservation.scope())) {
+            userTokenService.consumeLlmTokens(reservation.userId(), actualTokens);
+        } else if ("embedding".equals(reservation.scope())) {
+            userTokenService.consumeEmbeddingTokens(reservation.userId(), actualTokens);
         }
     }
 
-
     /**
      * 获取用户使用情况快照（批量）。
-     * 每批从 Redis 读取余额和旧计数，MySQL 分别汇总每日聊天数、充值量及已结算请求数。
+     * 已有流水的余额、充值量与请求数来自同一条汇总 SQL。Redis 只兼容尚无记录的旧值。
      */
     @Override
     public Map<String, UserUsageSnapshot> getSnapshots(List<String> userIds) {
@@ -197,10 +177,11 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         if (!isQuotaManaged(userId) || !quota.isEnabled()) {
             return new QuotaView(false, 0, 0, 0, 0);
         }
-        long limit = 0L;
+        long limit = Math.max(balance, 0L);
         long requestCount = cachedRequests;
         if (stat != null) {
             limit = stat.totalAmount();
+            balance = stat.balance();
             // Redis 重建后计数可能从零重新累加，有消费流水时必须以账本为准。
             if (stat.settledRequests() != null) {
                 requestCount = stat.settledRequests();

@@ -27,7 +27,6 @@ import org.springframework.web.multipart.MultipartFile;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * 管理员控制器，提供管理知识库、查看系统状态和监控用户活动的接口
@@ -119,7 +118,6 @@ public class AdminController {
         
         try {
             // 这里应该调用知识库管理服务来处理文档
-            // knowledgeService.addDocument(file, description);
             
             Map<String, String> response = new HashMap<>();
             response.put("message", "文档已成功添加到知识库");
@@ -144,7 +142,6 @@ public class AdminController {
         
         try {
             // 这里应该调用知识库管理服务来删除文档
-            // knowledgeService.deleteDocument(documentId);
             
             Map<String, String> response = new HashMap<>();
             response.put("message", "文档已成功从知识库中删除");
@@ -166,7 +163,6 @@ public class AdminController {
         
         try {
             // 这里应该调用系统监控服务来获取系统状态
-            // SystemStatus status = monitoringService.getSystemStatus();
             
             // 模拟系统状态数据
             Map<String, Object> status = new HashMap<>();
@@ -200,7 +196,6 @@ public class AdminController {
         
         try {
             // 这里应该调用用户活动监控服务来获取活动日志
-            // List<UserActivity> activities = activityService.getUserActivities(username, startDate, endDate);
             
             // 模拟用户活动数据
             List<Map<String, Object>> activities = List.of(
@@ -716,12 +711,7 @@ public class AdminController {
             String userIdText = String.valueOf(userId);
             String reason = normalizeManualTokenReason(request.reason());
             String remark = "admin=" + adminUsername;
-            if (llmToken > 0) {
-                userTokenService.addLlmTokens(userIdText, llmToken, reason, remark);
-            }
-            if (embeddingToken > 0) {
-                userTokenService.addEmbeddingTokens(userIdText, embeddingToken, reason, remark);
-            }
+            userTokenService.addTokens(userIdText, llmToken, embeddingToken, reason, remark);
 
             LogUtils.logBusiness("ADMIN_ADD_USER_TOKENS", adminUsername,
                     "管理员为用户追加 Token：userId=%d, username=%s, llm=%d, embedding=%d",
@@ -804,7 +794,6 @@ public class AdminController {
             LogUtils.logUserOperation(adminUsername, "ADMIN_GET_ALL_CONVERSATIONS", "conversation_history", "SUCCESS");
             monitor.end("管理员查询对话历史成功");
             
-            // 构建统一响应格式
             Map<String, Object> response = new HashMap<>();
             response.put("code", 200);
             response.put("message", "获取对话历史成功");  
@@ -916,7 +905,6 @@ public class AdminController {
         String adminUsername = null;
 
         try {
-            // 验证管理员权限
             adminUsername = jwtUtils.extractUsernameFromToken(token.replace("Bearer ", ""));
             validateAdmin(adminUsername);
 
@@ -984,7 +972,6 @@ public class AdminController {
         String adminUsername = null;
 
         try {
-            // 验证管理员权限
             adminUsername = jwtUtils.extractUsernameFromToken(token.replace("Bearer ", ""));
             validateAdmin(adminUsername);
 
@@ -1095,7 +1082,6 @@ public class AdminController {
             pkg.setEmbeddingToken(request.embeddingToken());
             pkg.setEnabled(request.enabled() != null ? request.enabled() : true);
             pkg.setSortOrder(request.sortOrder() != null ? request.sortOrder() : 0);
-            pkg.setDeleted(false);
             
             pkg = rechargePackageRepository.save(pkg);
             
@@ -1134,7 +1120,6 @@ public class AdminController {
             RechargePackage pkg = rechargePackageRepository.findById(id)
                     .orElseThrow(() -> new CustomException("套餐不存在", HttpStatus.BAD_REQUEST));
             
-            // 更新字段
             if (request.packageName() != null) {
                 pkg.setPackageName(request.packageName());
             }
@@ -1219,33 +1204,20 @@ public class AdminController {
     }
 }
 
-/**
- * 管理员用户请求体
- */
 record AdminUserRequest(String username, String password) {}
 
-/**
- * 组织标签请求体
- */
 record OrgTagRequest(String tagId, String name, String description, String parentTag, Long uploadMaxSizeMb) {}
 
-/**
- * 分配组织标签请求体
- */
 record AssignOrgTagsRequest(List<String> orgTags) {}
 
 record AddUserTokenRequest(Long llmToken, Long embeddingToken, String reason) {}
 
-// 添加组织标签更新请求记录类
 record OrgTagUpdateRequest(String name, String description, String parentTag, Long uploadMaxSizeMb) {}
 
 record CreateInviteCodeRequest(String code, Integer maxUses, Integer count) {}
 
 record UpdateInviteCodeRequest(String code, Integer maxUses) {}
 
-/**
- * 充值套餐请求体
- */
 record RechargePackageRequest(
         String packageName,
         Long packagePrice,

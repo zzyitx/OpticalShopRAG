@@ -1,7 +1,5 @@
 <template>
   <div class="file-preview-container">
-    <div class="preview-backdrop" />
-
     <div class="preview-content">
       <template v-if="loading">
         <div class="state-panel">
@@ -87,7 +85,6 @@
               <span class="info-label">定位线索</span>
               <p class="support-copy">{{ resolvedHighlightAnchor }}</p>
             </section>
-
           </aside>
 
           <section class="preview-stage">
@@ -162,6 +159,7 @@ import SvgIcon from '@/components/custom/svg-icon.vue';
 interface Props {
   fileName: string;
   fileMd5?: string;
+  ownerId?: string;
   pageNumber?: number;
   anchorText?: string;
   searchText?: string;
@@ -171,7 +169,6 @@ interface Props {
   evidenceSnippet?: string;
   matchedChunkText?: string;
   score?: number | null;
-  chunkId?: number | null;
   visible: boolean;
 }
 
@@ -228,16 +225,9 @@ const displayScore = computed(() => {
 });
 const displayPage = computed(() => sourcePageNumber.value || props.pageNumber || undefined);
 const displayPageLabel = computed(() => (displayPage.value ? `第 ${displayPage.value} 页` : ''));
-const displayScoreLabel = computed(() => (displayScore.value ? `相关分数 ${displayScore.value}` : ''));
 const headerMetaLine = computed(() => {
   if (previewType.value === 'pdf') {
     return [displayPageLabel.value, displayScore.value ? `分数 ${displayScore.value}` : ''].filter(Boolean).join(' / ');
-  }
-  if (previewType.value === 'image') {
-    return [fileExtensionLabel.value, displayScore.value ? `分数 ${displayScore.value}` : ''].filter(Boolean).join(' / ');
-  }
-  if (previewType.value === 'text') {
-    return [fileExtensionLabel.value, displayScore.value ? `分数 ${displayScore.value}` : ''].filter(Boolean).join(' / ');
   }
   return [fileExtensionLabel.value, displayScore.value ? `分数 ${displayScore.value}` : ''].filter(Boolean).join(' / ');
 });
@@ -290,7 +280,6 @@ function resolveFileAccessUrl(url: string) {
   return `${serviceBaseUrl.replace(/\/$/, '')}/${url.replace(/^\//, '')}`;
 }
 
-// 获取文件图标
 function getFileIcon(fileName: string) {
   const ext = getFileExt(fileName);
   if (ext) {
@@ -300,52 +289,27 @@ function getFileIcon(fileName: string) {
   return 'dflt';
 }
 
-// 监听文件名变化，加载预览内容
-watch(() => props.fileName, async (newFileName) => {
-  if (newFileName && props.visible) {
-    await loadPreviewContent();
-  }
-}, { immediate: true });
+watch(
+  () => [props.visible, props.fileName, props.fileMd5, props.ownerId, props.pageNumber],
+  async (_, _previous, onCleanup) => {
+    if (!props.visible || !props.fileName) return;
 
-// 监听可见性变化
-watch(() => props.visible, async (visible) => {
-  if (visible && props.fileName) {
-    await loadPreviewContent();
-  }
-});
+    // 同名或同内容文件仍可能来自不同上传人，切换后只展示最新预览请求的响应。
+    let stale = false;
+    onCleanup(() => {
+      stale = true;
+    });
+    loading.value = true;
+    error.value = '';
+    content.value = '';
+    previewUrl.value = '';
+    sourceUrl.value = '';
+    singlePageMode.value = false;
+    sourcePageNumber.value = undefined;
+    previewType.value = 'text';
 
-// 加载预览内容
-async function loadPreviewContent() {
-  if (!props.fileName) return;
-
-  console.log('[文件预览] 开始加载预览内容:', {
-    fileName: props.fileName,
-    fileMd5: props.fileMd5,
-    visible: props.visible
-  });
-
-  loading.value = true;
-  error.value = '';
-  content.value = '';
-  previewUrl.value = '';
-  sourceUrl.value = '';
-  singlePageMode.value = false;
-  sourcePageNumber.value = undefined;
-  previewType.value = 'text';
-
-  try {
-    // 优先使用 MD5 预览（如果存在）
-    if (props.fileMd5) {
-      console.log('[文件预览] 使用MD5模式预览，请求参数:', {
-        fileName: props.fileName,
-        fileMd5: props.fileMd5,
-        pageNumber: props.pageNumber
-      });
-
+    try {
       const { error: requestError, data } = await request<{
-        fileName: string;
-        fileSize: number;
-        fileMd5?: string;
         content?: string;
         previewUrl?: string;
         sourceUrl?: string;
@@ -356,19 +320,12 @@ async function loadPreviewContent() {
         url: '/documents/preview',
         params: {
           fileName: props.fileName,
-          fileMd5: props.fileMd5,
+          fileMd5: props.fileMd5 || undefined,
+          ownerId: props.fileMd5 ? props.ownerId : undefined,
           pageNumber: props.pageNumber
         }
       });
-
-      console.log('[文件预览] MD5模式API响应:', {
-        hasError: !!requestError,
-        error: requestError,
-        hasData: !!data,
-        contentLength: data?.content?.length || 0,
-        contentPreview: data?.content?.substring(0, 100) || ''
-      });
-
+      if (stale) return;
       if (requestError) {
         error.value = '预览失败：' + (requestError.message || '未知错误');
       } else if (data) {
@@ -379,58 +336,15 @@ async function loadPreviewContent() {
         singlePageMode.value = Boolean(data.singlePageMode);
         sourcePageNumber.value = data.sourcePageNumber || props.pageNumber;
       }
-    } else {
-      // 降级：使用文件名预览（向后兼容）
-      console.log('[文件预览] 使用文件名模式预览（降级）, 请求参数:', {
-        fileName: props.fileName,
-        pageNumber: props.pageNumber
-      });
-
-      const { error: requestError, data } = await request<{
-        fileName: string;
-        fileSize: number;
-        fileMd5?: string;
-        content?: string;
-        previewUrl?: string;
-        sourceUrl?: string;
-        singlePageMode?: boolean;
-        sourcePageNumber?: number;
-        previewType?: 'pdf' | 'image' | 'text' | 'download';
-      }>({
-        url: '/documents/preview',
-        params: {
-          fileName: props.fileName,
-          pageNumber: props.pageNumber
-        }
-      });
-
-      console.log('[文件预览] 文件名模式API响应:', {
-        hasError: !!requestError,
-        error: requestError,
-        hasData: !!data,
-        contentLength: data?.content?.length || 0,
-        contentPreview: data?.content?.substring(0, 100) || ''
-      });
-
-      if (requestError) {
-        error.value = '预览失败：' + (requestError.message || '未知错误');
-      } else if (data) {
-        previewType.value = data.previewType || 'download';
-        content.value = data.content || '';
-        previewUrl.value = data.previewUrl || '';
-        sourceUrl.value = data.sourceUrl || data.previewUrl || '';
-        singlePageMode.value = Boolean(data.singlePageMode);
-        sourcePageNumber.value = data.sourcePageNumber || props.pageNumber;
-      }
+    } catch (err: any) {
+      if (!stale) error.value = '预览失败：' + (err.message || '网络错误');
+    } finally {
+      if (!stale) loading.value = false;
     }
-  } catch (err: any) {
-    error.value = '预览失败：' + (err.message || '网络错误');
-  } finally {
-    loading.value = false;
-  }
-}
+  },
+  { immediate: true }
+);
 
-// 下载文件
 async function downloadFile() {
   if (!props.fileName) return;
 
@@ -447,7 +361,8 @@ async function downloadFile() {
       }>({
         url: '/documents/download-by-md5',
         params: {
-          fileMd5: props.fileMd5
+          fileMd5: props.fileMd5,
+          ownerId: props.ownerId
         }
       });
 
@@ -500,19 +415,12 @@ function openPreviewInNewTab() {
   const targetUrl = resolvedSourceUrl.value || resolvedPreviewUrl.value;
   if (!targetUrl) return;
 
-  if (previewType.value === 'pdf' && displayPage.value) {
-    window.open(`${targetUrl}#page=${displayPage.value}`, '_blank', 'noopener,noreferrer');
-    return;
-  }
-
   window.open(targetUrl, '_blank', 'noopener,noreferrer');
 }
 
-// 关闭预览
 function closePreview() {
   emit('close');
 }
-
 </script>
 
 <style scoped lang="scss">
@@ -520,10 +428,6 @@ function closePreview() {
   @apply relative flex h-full min-h-0 flex-col overflow-hidden bg-white;
   height: min(92vh, calc(100vh - 20px));
   min-height: min(760px, calc(100vh - 20px));
-
-  .preview-backdrop {
-    display: none;
-  }
 
   .file-badge-shell {
     @apply flex items-start gap-4;
@@ -605,14 +509,6 @@ function closePreview() {
       @apply mt-4 flex flex-wrap gap-2;
     }
 
-    .info-card--quiet {
-      @apply bg-stone-50;
-    }
-
-    .info-row {
-      @apply mb-3 flex items-center justify-between gap-3;
-    }
-
     .info-label {
       @apply text-[11px] uppercase tracking-[0.16em] text-stone-500;
     }
@@ -630,10 +526,6 @@ function closePreview() {
 
     .info-inline-block {
       @apply mt-4 rounded-12px bg-primary/4 px-4 py-3;
-    }
-
-    .spotlight-copy {
-      color: inherit;
     }
 
     .preview-stage {

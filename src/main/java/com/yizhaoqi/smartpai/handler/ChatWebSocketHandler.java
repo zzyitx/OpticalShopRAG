@@ -7,8 +7,11 @@ import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yizhaoqi.smartpai.service.ChatHandler;
+import com.yizhaoqi.smartpai.security.PermissionAuthorization;
 import com.yizhaoqi.smartpai.service.ChatSessionRegistry;
 import com.yizhaoqi.smartpai.utils.JwtUtils;
 import java.util.Map;
@@ -23,11 +26,13 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     private final ChatSessionRegistry chatSessionRegistry;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final JwtUtils jwtUtils;
+    private final PermissionAuthorization permissions;
     
-    // 内部指令令牌 - 可以从配置文件读取
     private static final String INTERNAL_CMD_TOKEN = "WSS_STOP_CMD_" + System.currentTimeMillis() % 1000000;
 
-    public ChatWebSocketHandler(ChatHandler chatHandler, JwtUtils jwtUtils, ChatSessionRegistry chatSessionRegistry) {
+    public ChatWebSocketHandler(ChatHandler chatHandler, JwtUtils jwtUtils, ChatSessionRegistry chatSessionRegistry,
+                                PermissionAuthorization permissions) {
+        this.permissions = permissions;
         this.chatHandler = chatHandler;
         this.jwtUtils = jwtUtils;
         this.chatSessionRegistry = chatSessionRegistry;
@@ -35,16 +40,16 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        String jwtToken;
+        String userId;
         try {
-            jwtToken = extractToken(session);
-            if (!jwtUtils.validateToken(jwtToken)) {
+            userId = authorizedUser(session);
+            if (userId == null) {
                 logger.debug("拒绝无效WebSocket连接，会话ID: {}", session.getId());
                 session.close(CloseStatus.POLICY_VIOLATION);
                 return;
             }
         } catch (Exception exception) {
-            logger.warn("拒绝非法WebSocket连接，会话ID: {}, 原因: {}", session.getId(), exception.getMessage());
+            logger.warn("拒绝非法WebSocket连接，会话ID: {}", session.getId());
             try {
                 session.close(CloseStatus.POLICY_VIOLATION);
             } catch (Exception closeException) {
@@ -53,12 +58,9 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        String userId = extractUserId(jwtToken);
         chatSessionRegistry.registerSession(userId, session);
-        logger.info("WebSocket连接已建立，用户ID: {}，会话ID: {}，URI路径: {}",
-                userId, session.getId(), session.getUri().getPath());
+        logger.info("WebSocket连接已建立，用户ID: {}，会话ID: {}", userId, session.getId());
 
-        // 发送会话ID到前端
         try {
             Map<String, String> connectionMessage = Map.of(
                 "type", "connection",
@@ -75,7 +77,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
-        String userId = extractUserId(extractToken(session));
+        String userId = null;
         try {
             String payload = message.getPayload();
 
@@ -85,40 +87,35 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                 return;
             }
 
+            // 长连接可能跨越凭证有效期，管理员也可能在连接期间撤销聊天权限。
+            userId = authorizedUser(session);
+            if (userId == null) {
+                session.close(CloseStatus.POLICY_VIOLATION);
+                return;
+            }
+
             logger.info("接收到消息，用户ID: {}，会话ID: {}，消息长度: {}", 
                        userId, session.getId(), payload.length());
             
-            // 检查是否是JSON格式的系统指令
-            if (payload.trim().startsWith("{")) {
-                try {
-                    Map<String, Object> jsonMessage = objectMapper.readValue(payload, Map.class);
-                    String messageType = (String) jsonMessage.get("type");
-                    String internalToken = (String) jsonMessage.get("_internal_cmd_token");
-                    String generationId = (String) jsonMessage.get("generationId");
-                    
-                    // 只有包含正确内部令牌的停止指令才处理
-                    if ("stop".equals(messageType) && INTERNAL_CMD_TOKEN.equals(internalToken)) {
-                        // 处理停止指令
-                        logger.info("收到有效的停止按钮指令，用户ID: {}，会话ID: {}", userId, session.getId());
-                        chatHandler.stopResponse(userId, generationId);
+            // 停止命令执行失败也不能落入普通提问路径，否则会再次调用并计费。
+            if (payload.stripLeading().startsWith("{")) {
+                JsonNode command = parseCommand(payload);
+                if (command != null && "stop".equals(command.path("type").asText())
+                        && command.has("_internal_cmd_token")) {
+                    if (!INTERNAL_CMD_TOKEN.equals(command.path("_internal_cmd_token").asText())) {
+                        sendErrorMessage(session, "停止指令已失效，请重新操作");
                         return;
                     }
-                    
-                    // 其他JSON消息当作普通消息处理
-                    logger.debug("收到JSON格式的聊天消息，当作普通消息处理");
-                } catch (Exception jsonParseError) {
-                    // JSON解析失败，当作普通文本消息处理
-                    logger.debug("JSON解析失败，当作普通消息处理: {}", jsonParseError.getMessage());
+                    chatHandler.stopResponse(userId, command.path("generationId").asText(null));
+                    return;
                 }
             }
-            
-            // 普通聊天消息处理（保持向下兼容）
             chatHandler.processMessage(userId, payload, session);
             
         } catch (Exception e) {
             logger.error("处理消息出错，用户ID: {}，会话ID: {}，错误: {}", 
                         userId, session.getId(), e.getMessage(), e);
-            sendErrorMessage(session, "消息处理失败：" + e.getMessage());
+            sendErrorMessage(session, "消息处理失败，请稍后重试");
         }
     }
 
@@ -140,6 +137,24 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     userId, session.getId(), status);
         }
 
+    }
+
+    private JsonNode parseCommand(String payload) {
+        try {
+            return objectMapper.readTree(payload);
+        } catch (JsonProcessingException ignored) {
+            // 用户输入可以是以大括号开头的普通文本。
+            return null;
+        }
+    }
+
+    private String authorizedUser(WebSocketSession session) {
+        String token = extractToken(session);
+        if (!jwtUtils.validateToken(token)) {
+            return null;
+        }
+        String userId = extractUserId(token);
+        return permissions.hasForUserId(userId, "rag.chat.use") ? userId : null;
     }
 
     private String extractUserId(String jwtToken) {

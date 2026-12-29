@@ -19,7 +19,6 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,9 +33,6 @@ class UploadControllerTest {
     private KafkaTemplate<String, Object> kafkaTemplate;
 
     @Mock
-    private KafkaConfig kafkaConfig;
-
-    @Mock
     private UserService userService;
 
     @Mock
@@ -45,21 +41,15 @@ class UploadControllerTest {
     @Mock
     private FileTypeValidationService fileTypeValidationService;
 
-    @Mock
-    private ParseService parseService;
-
     private UploadController uploadController;
 
     @BeforeEach
     void setUp() {
         MockitoAnnotations.openMocks(this);
         uploadController = new UploadController(uploadService, kafkaTemplate);
-        ReflectionTestUtils.setField(uploadController, "kafkaConfig", kafkaConfig);
         ReflectionTestUtils.setField(uploadController, "userService", userService);
         ReflectionTestUtils.setField(uploadController, "fileUploadRepository", fileUploadRepository);
         ReflectionTestUtils.setField(uploadController, "fileTypeValidationService", fileTypeValidationService);
-        ReflectionTestUtils.setField(uploadController, "parseService", parseService);
-        when(fileTypeValidationService.getSupportedFileTypes()).thenReturn(Set.of("pdf"));
     }
 
     @Test
@@ -144,6 +134,34 @@ class UploadControllerTest {
 
         assertEquals(413, response.getStatusCode().value());
         verify(uploadService, never()).uploadChunk(anyString(), anyInt(), anyLong(), anyString(), any(), anyString(), anyBoolean(), anyString());
+    }
+
+    @Test
+    void failedDispatchLeavesMergedFileRetryable() throws Exception {
+        FileUpload file = new FileUpload();
+        file.setId(7L);
+        file.setFileMd5("md5");
+        file.setFileName("test.pdf");
+        file.setUserId("1");
+        file.setStatus(FileUpload.STATUS_UPLOADING);
+        when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc("md5", "1"))
+                .thenReturn(Optional.of(file));
+        when(uploadService.getTotalChunks("md5", "1")).thenReturn(1);
+        when(uploadService.getUploadedChunks("md5", "1")).thenReturn(List.of(0));
+        when(fileUploadRepository.updateStatusIfCurrent(7L, 0, 2)).thenReturn(1);
+        when(uploadService.mergeChunks("md5", "test.pdf", "1")).thenAnswer(call -> {
+            file.setStatus(FileUpload.STATUS_COMPLETED);
+            return "merged";
+        });
+        ReflectionTestUtils.setField(uploadController, "kafkaConfig", mock(KafkaConfig.class));
+        ParseService parser = mock(ParseService.class);
+        when(parser.estimateEmbeddingUsage(any())).thenReturn(new ParseService.EmbeddingEstimate(12, 1));
+        ReflectionTestUtils.setField(uploadController, "parseService", parser);
+        when(kafkaTemplate.executeInTransaction(any())).thenThrow(new IllegalStateException("unavailable"));
+        var response = uploadController.mergeFile(new UploadController.MergeRequest("md5", "test.pdf"), "1");
+        assertEquals(500, response.getStatusCode().value());
+        assertEquals(FileUpload.STATUS_COMPLETED, file.getStatus());
+        verify(fileUploadRepository).failPendingDispatch(eq(7L), contains("重试"));
     }
 
     @Test

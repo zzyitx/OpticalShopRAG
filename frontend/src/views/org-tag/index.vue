@@ -59,22 +59,13 @@ const { columns, columnChecks, data, loading, getData, mobilePagination } = useT
   ]
 });
 
-const {
-  dialogVisible,
-  operateType,
-  editingData,
-  handleAdd,
-  handleAddChild,
-  handleEdit,
-  onDeleted
-  // closeDrawer
-} = useTableOperate<Api.OrgTag.Item>(getData);
+const { dialogVisible, operateType, editingData, handleAdd, handleAddChild, handleEdit, onDeleted } =
+  useTableOperate<Api.OrgTag.Item>(getData);
 
 function addChild(row: Api.OrgTag.Item) {
   handleAddChild(row);
 }
 
-/** the editing row data */
 function edit(row: Api.OrgTag.Item) {
   handleEdit(row);
 }
@@ -115,5 +106,3 @@ async function handleDelete(tagId: string) {
     </NCard>
   </div>
 </template>
-
-<style scoped></style>

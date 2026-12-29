@@ -1,35 +1,7 @@
 {
-  "packages/axios/src/index.ts": {
-    "prefer-const": {
-      "count": 1
-    },
-    "@typescript-eslint/no-shadow": {
-      "count": 1
-    }
-  },
-  "playwright-kb-column.spec.ts": {
-    "sort-imports": {
-      "count": 1
-    },
-    "n/prefer-global/process": {
-      "count": 1
-    },
-    "unicorn/prefer-dom-node-text-content": {
-      "count": 1
-    }
-  },
   "src/components/custom/file-preview.vue": {
-    "@typescript-eslint/no-unused-vars": {
-      "count": 1
-    },
-    "complexity": {
-      "count": 1
-    },
-    "no-implicit-coercion": {
-      "count": 4
-    },
     "prefer-template": {
-      "count": 6
+      "count": 5
     }
   },
   "src/components/custom/pdf-document-viewer.vue": {

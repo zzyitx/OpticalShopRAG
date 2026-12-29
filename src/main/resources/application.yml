@@ -37,7 +37,6 @@ spring:
       max-file-size: 50MB
       max-request-size: 100MB
   kafka:
-    enabled: true
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
@@ -64,9 +63,6 @@ spring:
       # 启动时自动建 topic 的默认参数，本地单机通常保持 1/1
       partitions: ${SPRING_KAFKA_TOPIC_PARTITIONS:1}
       replication-factor: ${SPRING_KAFKA_TOPIC_REPLICATION_FACTOR:1}
-  webflux:
-    client:
-      max-in-memory-size: 16MB
   codec:
     max-in-memory-size: 16MB
 
@@ -111,16 +107,6 @@ rate-limit:
   chat-message:
     max: ${RATE_LIMIT_CHAT_MESSAGE_MAX:30}
     window-seconds: ${RATE_LIMIT_CHAT_MESSAGE_WINDOW_SECONDS:60}
-  llm-request:
-    minute-max: ${RATE_LIMIT_LLM_MINUTE_MAX:20}
-    minute-window-seconds: ${RATE_LIMIT_LLM_MINUTE_WINDOW_SECONDS:60}
-    day-max: ${RATE_LIMIT_LLM_DAY_MAX:500}
-    day-window-seconds: ${RATE_LIMIT_LLM_DAY_WINDOW_SECONDS:86400}
-  embedding-batch:
-    minute-max: ${RATE_LIMIT_EMBEDDING_MINUTE_MAX:60}
-    minute-window-seconds: ${RATE_LIMIT_EMBEDDING_MINUTE_WINDOW_SECONDS:60}
-    day-max: ${RATE_LIMIT_EMBEDDING_DAY_MAX:2000}
-    day-window-seconds: ${RATE_LIMIT_EMBEDDING_DAY_WINDOW_SECONDS:86400}
 
 usage-quota:
   # true 表示使用token总量消费机制； false 表示使用每日 token 重置的策略，默认是每日重置可用token的策略，沿用之前的逻辑
@@ -206,12 +192,6 @@ logging:
     com.yizhaoqi.smartpai: ${LOG_LEVEL_APP:DEBUG}
     io.minio: ${LOG_LEVEL_MINIO:DEBUG}
 
-log4j:
-  logger:
-    org:
-      apache:
-        tika: DEBUG
-
 deepseek:
   api:
     # LLM 提供方配置
@@ -263,5 +243,3 @@ wx:
     apiV3Key: ${WX_PAY_API_V3_KEY:}
     #支付通知地址
     payNotifyUrl: ${WX_PAY_NOTIFY_URL:https://smart.paicoding.com/api/v1/recharge/pay-callback}
-    #退款通知地址
-    refundNotifyUrl: ${WX_PAY_REFUND_NOTIFY_URL:https://smart.paicoding.com/api/v1/recharge/refund-callback}

@@ -1,10 +1,12 @@
 package com.yizhaoqi.smartpai.service;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.Refresh;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.BulkRequest;
 import co.elastic.clients.elasticsearch.core.BulkResponse;
-import co.elastic.clients.elasticsearch.core.CountResponse;
 import co.elastic.clients.elasticsearch.core.DeleteByQueryRequest;
+import co.elastic.clients.elasticsearch.core.DeleteByQueryResponse;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
 import com.yizhaoqi.smartpai.entity.EsDocument;
@@ -35,7 +37,6 @@ public class ElasticsearchService {
         try {
             logger.info("开始批量索引文档到Elasticsearch，文档数量: {}", documents.size());
             
-            // 将文档列表转换为批量操作列表，每个文档都对应一个索引操作
             List<BulkOperation> bulkOperations = documents.stream()
                     .map(doc -> BulkOperation.of(op -> op.index(idx -> idx
                             .index("knowledge_base") // 指定索引名称
@@ -44,13 +45,11 @@ public class ElasticsearchService {
                     )))
                     .toList();
 
-            // 创建BulkRequest对象，并将批量操作列表添加到请求中
-            BulkRequest request = BulkRequest.of(b -> b.operations(bulkOperations));
+            // 后续的按条件删除依赖搜索可见性，不能在新批次仍不可见时标记索引完成。
+            BulkRequest request = BulkRequest.of(b -> b.operations(bulkOperations).refresh(Refresh.WaitFor));
             
-            // 执行批量索引操作
             BulkResponse response = esClient.bulk(request);
             
-            // 检查响应结果
             if (response.errors()) {
                 logger.error("批量索引过程中发生错误:");
                 for (BulkResponseItem item : response.items()) {
@@ -64,34 +63,44 @@ public class ElasticsearchService {
             }
         } catch (Exception e) {
             logger.error("批量索引失败，文档数量: {}", documents.size(), e);
-            // 如果发生异常，抛出运行时异常，表明批量索引失败
             throw new RuntimeException("批量索引失败", e);
         }
     }
 
-    /**
-     * 根据file_md5删除文档
-     * @param fileMd5 文件指纹
-     */
+    // 仅在最后一个上传引用被删除时清理全部历史索引（包括缺少上传者的旧数据）。
     public void deleteByFileMd5(String fileMd5) {
+        deleteMatching(Query.of(q -> q.term(t -> t.field("fileMd5").value(fileMd5))));
+    }
+
+    public void deleteByFileMd5AndUserId(String fileMd5, String userId) {
+        deleteMatching(ownedDocument(fileMd5, userId));
+    }
+
+    private Query ownedDocument(String fileMd5, String userId) {
+        return Query.of(q -> q.bool(b -> b
+                .filter(f -> f.term(t -> t.field("fileMd5").value(fileMd5)))
+                .filter(f -> f.term(t -> t.field("userId").value(userId)))));
+    }
+
+    private void deleteMatching(Query query) {
         try {
             DeleteByQueryRequest request = DeleteByQueryRequest.of(d -> d
-                    .index("knowledge_base")
-                    .query(q -> q.term(t -> t.field("fileMd5").value(fileMd5)))
+                    .index("knowledge_base").query(query).refresh(true)
             );
-            esClient.deleteByQuery(request);
+            DeleteByQueryResponse result = esClient.deleteByQuery(request);
+            // delete-by-query 可在 HTTP 成功时报告部分失败，此时不能继续追加新索引。
+            if (Boolean.TRUE.equals(result.timedOut()) || !result.failures().isEmpty()
+                    || (result.versionConflicts() != null && result.versionConflicts() > 0)) {
+                throw new IllegalStateException("Elasticsearch 未完整删除文档");
+            }
         } catch (Exception e) {
             throw new RuntimeException("删除文档失败", e);
         }
     }
 
-    public long countByFileMd5(String fileMd5) {
+    public long countByFileMd5AndUserId(String fileMd5, String userId) {
         try {
-            CountResponse response = esClient.count(c -> c
-                    .index("knowledge_base")
-                    .query(q -> q.term(t -> t.field("fileMd5").value(fileMd5)))
-            );
-            return response.count();
+            return esClient.count(c -> c.index("knowledge_base").query(ownedDocument(fileMd5, userId))).count();
         } catch (Exception e) {
             throw new RuntimeException("统计文档失败", e);
         }

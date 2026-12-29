@@ -7,9 +7,7 @@ const local: App.I18n.Schema = {
     updateCancel: 'Later'
   },
   common: {
-    action: 'Action',
     add: 'Add',
-    addSuccess: 'Add Success',
     backToHome: 'Back to home',
     batchDelete: 'Batch Delete',
     cancel: 'Cancel',
@@ -17,45 +15,23 @@ const local: App.I18n.Schema = {
     check: 'Check',
     expandColumn: 'Expand Column',
     columnSetting: 'Column Setting',
-    config: 'Config',
     confirm: 'Confirm',
-    delete: 'Delete',
     deleteSuccess: 'Delete Success',
     confirmDelete: 'Are you sure you want to delete?',
-    edit: 'Edit',
-    warning: 'Warning',
     error: 'Error',
-    index: 'Index',
     keywordSearch: 'Please enter keyword',
     logout: 'Logout',
     logoutConfirm: 'Are you sure you want to log out?',
     lookForward: 'Coming soon',
-    modify: 'Modify',
-    modifySuccess: 'Modify Success',
     noData: 'No Data',
-    operate: 'Operate',
-    pleaseCheckValue: 'Please check whether the value is valid',
     refresh: 'Refresh',
-    reset: 'Reset',
     search: 'Search',
     switch: 'Switch',
     tip: 'Tip',
-    trigger: 'Trigger',
-    update: 'Update',
-    updateSuccess: 'Update Success',
-    userCenter: 'User Center',
     yesOrNo: {
       yes: 'Yes',
       no: 'No'
     }
-  },
-  request: {
-    logout: 'Logout user after request failed',
-    logoutMsg: 'User status is invalid, please log in again',
-    logoutWithModal: 'Pop up modal after request failed and then log out user',
-    logoutWithModalMsg: 'User status is invalid, please log in again',
-    refreshToken: 'The requested token has expired, refresh the token',
-    tokenExpired: 'The requested token has expired'
   },
   theme: {
     themeSchema: {
@@ -188,8 +164,6 @@ const local: App.I18n.Schema = {
         passwordPlaceholder: 'Please enter password',
         confirmPasswordPlaceholder: 'Please enter password again',
         inviteCodePlaceholder: 'Please enter invite code',
-        codeLogin: 'Verification code login',
-        confirm: 'Confirm',
         back: 'Back',
         validateSuccess: 'Verification passed',
         loginSuccess: 'Login successfully',
@@ -197,13 +171,7 @@ const local: App.I18n.Schema = {
       },
       pwdLogin: {
         title: 'Password Login',
-        rememberMe: 'Remember username and password',
-        forgetPassword: 'Forget password?',
-        register: 'Register',
-        otherAccountLogin: 'Other Account Login',
-        otherLoginMode: 'Other Login Mode',
-        superAdmin: 'Super Admin',
-        admin: 'Admin',
+        rememberMe: 'Remember username',
         user: 'User'
       },
       codeLogin: {
@@ -271,8 +239,6 @@ const local: App.I18n.Schema = {
     fullscreen: 'Fullscreen',
     fullscreenExit: 'Exit Fullscreen',
     reload: 'Reload Page',
-    collapse: 'Collapse Menu',
-    expand: 'Expand Menu',
     pin: 'Pin',
     unpin: 'Unpin'
   },

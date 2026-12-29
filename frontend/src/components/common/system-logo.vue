@@ -5,5 +5,3 @@ defineOptions({ name: 'SystemLogo' });
 <template>
   <icon-local-logo />
 </template>
-
-<style scoped></style>

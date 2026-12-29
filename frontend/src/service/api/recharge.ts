@@ -1,6 +1,5 @@
 import { request } from '../request';
 
-/** 获取充值套餐列表 */
 export function fetchRechargePackages() {
   return request<Api.Recharge.Package[]>({
     url: '/recharge/packages',
@@ -8,7 +7,6 @@ export function fetchRechargePackages() {
   });
 }
 
-/** 创建充值订单 */
 export function fetchCreateRechargeOrder(packageId?: number, customAmount?: number) {
   return request<Api.Recharge.OrderInfo>({
     url: '/recharge/create-order',
@@ -29,7 +27,6 @@ export function fetchRechargeOrders(status?: string) {
   });
 }
 
-/** 查询订单详情 */
 export function fetchRechargeOrderDetail(tradeNo: string) {
   return request<Api.Recharge.Order>({
     url: `/recharge/orders/${tradeNo}`,

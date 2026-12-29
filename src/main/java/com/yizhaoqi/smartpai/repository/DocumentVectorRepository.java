@@ -9,19 +9,18 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 
 public interface DocumentVectorRepository extends JpaRepository<DocumentVector, Long> {
-    List<DocumentVector> findByFileMd5(String fileMd5); // 查询某文件的所有分块
 
-    List<DocumentVector> findByFileMd5OrderByChunkIdAsc(String fileMd5); // 按分块顺序查询某文件的所有分块
+    List<DocumentVector> findByFileMd5AndUserIdOrderByChunkIdAsc(String fileMd5, String userId);
 
-    long countByFileMd5(String fileMd5);
+    long countByFileMd5AndUserId(String fileMd5, String userId);
 
-    long countByFileMd5AndPageNumberIsNotNull(String fileMd5);
+    long countByFileMd5AndUserIdAndPageNumberIsNotNull(String fileMd5, String userId);
+
+    @Transactional
+    @Modifying
+    @Query("delete from DocumentVector v where v.fileMd5 = ?1 and v.userId = ?2")
+    void deleteByFileMd5AndUserId(String fileMd5, String userId);
     
-    /**
-     * 删除指定文件MD5的所有文档向量记录
-     * 
-     * @param fileMd5 文件MD5
-     */
     @Transactional
     @Modifying
     @Query(value = "DELETE FROM document_vectors WHERE file_md5 = ?1", nativeQuery = true)

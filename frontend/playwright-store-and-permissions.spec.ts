@@ -1,0 +1,370 @@
+import { Buffer } from 'node:buffer';
+import process from 'node:process';
+import type { Page, Route } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+
+test.use({
+  baseURL: 'http://127.0.0.1:9527',
+  channel: process.env.PLAYWRIGHT_CHANNEL,
+  timezoneId: 'Asia/Shanghai',
+  viewport: { width: 1600, height: 1000 }
+});
+
+const bill = {
+  id: 1,
+  billNo: '模拟单甲',
+  customerName: '客户甲',
+  customerPhone: '001',
+  purchaseDate: '2026-12-10',
+  leftDegreeDisplay: '左眼模拟值',
+  rightDegreeDisplay: '右眼模拟值',
+  leftMyopiaDegree: 350,
+  rightAxis: 80,
+  pupillaryDistance: 60,
+  lensModel: '镜片甲',
+  actualAmount: 35,
+  paymentMethod: 'ALIPAY',
+  items: []
+};
+
+function respond(route: Route, data: unknown) {
+  return route.fulfill({ json: { code: 200, data } });
+}
+
+function holdResponse() {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  return { pending, release };
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!location.hash.startsWith('#/login')) localStorage.setItem('PaiSmart_token', JSON.stringify('form-test'));
+  });
+  await page.routeWebSocket('**/proxy-ws/**', socket => socket.onMessage(() => socket.send('pong')));
+  await page.route(/^https:\/\/api\.(iconify\.design|simplesvg\.com|unisvg\.com)\//, route => {
+    const url = new URL(route.request().url());
+    const prefix = url.pathname.slice(1).replace('.json', '');
+    return route.fulfill({ json: { prefix, icons: {}, not_found: url.searchParams.get('icons')?.split(',') } });
+  });
+  // 所有业务请求均在浏览器内返回虚构数据，包括新建账单、出库和保存授权。
+  await page.route('**/proxy-default/**', route => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    if (pathname.endsWith('/users/me')) {
+      return respond(route, { id: 42, username: 'form-test', role: 'ADMIN', permissions: ['*'], orgTags: [] });
+    }
+    if (pathname.endsWith('/admin/users')) {
+      return respond(route, [
+        { id: 11, username: '用户甲', role: 'USER' },
+        { id: 22, username: '用户乙', role: 'USER' },
+        { id: 33, username: '管理员', role: 'ADMIN' }
+      ]);
+    }
+    if (pathname.endsWith('/store/products')) {
+      return respond(route, [
+        { sku: 'S1', name: '测试镜片', status: 'ENABLED' },
+        { sku: 'S2', name: '已停用', status: 'DISABLED' }
+      ]);
+    }
+    if (pathname.endsWith('/store/sales-bills') && route.request().method() === 'GET') return respond(route, [bill]);
+    if (pathname.endsWith('/store/sales-bills/history')) {
+      const other = { ...bill, id: 2, billNo: '模拟单乙', customerName: '客户乙', customerPhone: '002' };
+      return respond(route, [searchParams.get('customerPhone') === '001' ? bill : other]);
+    }
+    return respond(route, []);
+  });
+});
+
+test.afterEach(async ({ page }) => {
+  expect(await page.pageErrors()).toEqual([]);
+  const errors = (await page.consoleMessages()).filter(message => message.type() === 'error');
+  expect(errors.map(message => message.text())).toEqual([]);
+});
+
+async function withLegacyLogin(page: Page) {
+  await page.addInitScript(() =>
+    localStorage.setItem('PaiSmart_rememberedLogin', JSON.stringify({ userName: 'priorUser', password: 'fake-old' }))
+  );
+}
+
+function rememberedLogin(page: Page) {
+  return page.evaluate(() => JSON.parse(localStorage.getItem('PaiSmart_rememberedLogin') || 'null'));
+}
+
+test('已登录会话打开业务页也会清除旧版存储中的密码', async ({ page }) => {
+  await withLegacyLogin(page);
+  await openSales(page);
+  expect(await rememberedLogin(page)).toEqual({ userName: 'priorUser' });
+});
+
+test('记住用户名不回填旧密码，取消勾选立即清除，重新登录只保留账号', async ({ page }) => {
+  await withLegacyLogin(page);
+  await page.route('**/users/login', route => respond(route, { token: 'form-test', refreshToken: 'mock-refresh' }));
+  await page.goto('/#/login', { waitUntil: 'domcontentloaded' });
+  const username = page.getByPlaceholder('请输入用户名');
+  const password = page.getByPlaceholder('请输入密码', { exact: true });
+  await expect(username).toHaveValue('priorUser');
+  await expect(password).toHaveValue('');
+  const checkbox = page.getByText('记住用户名', { exact: true });
+  await checkbox.click();
+  expect(await rememberedLogin(page)).toBeNull();
+  await checkbox.click();
+  await username.fill('nextUser');
+  await password.fill('Mock12345');
+  const request = page.waitForRequest('**/users/login');
+  await page.getByRole('button', { name: '登录账号' }).click();
+  expect((await request).postDataJSON()).toMatchObject({ username: 'nextUser', password: 'Mock12345' });
+  await expect.poll(() => rememberedLogin(page)).toEqual({ userName: 'nextUser' });
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('Mock12345');
+});
+
+async function selectUser(page: Page, label: string) {
+  await page.locator('.n-tab-pane:visible .n-base-selection').first().click();
+  await page.locator('.n-base-select-option').getByText(label, { exact: true }).click();
+}
+
+test('用户授权只允许提交当前用户的已加载详情，保存和刷新都以服务端为准', async ({ page }) => {
+  const delay = holdResponse();
+  const userA = { userId: 11, roleIds: [101], overrides: [], orgTags: 'A', primaryOrg: 'A' };
+  const userB = { userId: 22, roleIds: [102], overrides: [], orgTags: 'B', primaryOrg: 'B' };
+  await page.route('**/admin/permissions/users/11', route => respond(route, userA));
+  await page.route('**/admin/permissions/users/22', async route => {
+    await delay.pending;
+    const orgTags = route.request().method() === 'PUT' ? '保存后的组织' : userB.orgTags;
+    const overrides =
+      route.request().method() === 'PUT' ? [{ permissionCode: 'store.product.view', effect: 'DENY' }] : [];
+    await respond(route, { ...userB, orgTags, overrides });
+  });
+  await page.goto('/#/permission-center', { waitUntil: 'domcontentloaded' });
+  await page.getByText('用户授权', { exact: true }).click();
+  const org = page.getByPlaceholder('多个标签使用英文逗号分隔');
+  const save = page.getByRole('button', { name: '保存用户授权' });
+  await selectUser(page, '用户甲 (USER)');
+  await expect(org).toHaveValue('A');
+  await selectUser(page, '用户乙 (USER)');
+  await expect(save).toBeDisabled();
+  await expect(org).toHaveValue('');
+  delay.release();
+  await expect(org).toHaveValue('B');
+  const sent = page.waitForRequest('**/admin/permissions/users/22');
+  await save.click();
+  expect((await sent).postDataJSON()).toMatchObject({ roleIds: [102], orgTags: ['B'], primaryOrg: 'B' });
+  await expect(org).toHaveValue('保存后的组织');
+  const savedAgain = page.waitForRequest('**/admin/permissions/users/22');
+  await save.click();
+  expect((await savedAgain).postDataJSON()).toMatchObject({ grants: [], denies: ['store.product.view'] });
+  userB.orgTags = '刷新后的组织';
+  await page.getByRole('button', { name: /^刷\s*新$/ }).click();
+  await expect(org).toHaveValue('刷新后的组织');
+  await selectUser(page, '管理员 (ADMIN)');
+  await expect(save).toBeDisabled();
+});
+
+test('迟到的授权详情不能覆盖后选用户，读取失败时不能保存', async ({ page }) => {
+  const delay = holdResponse();
+  await page.route('**/admin/permissions/users/11', async route => {
+    await delay.pending;
+    await respond(route, { userId: 11, roleIds: [1], overrides: [], orgTags: '旧组织' });
+  });
+  await page.route('**/admin/permissions/users/22', route =>
+    respond(route, { userId: 22, roleIds: [2], overrides: [], orgTags: '新组织' })
+  );
+  await page.goto('/#/permission-center', { waitUntil: 'domcontentloaded' });
+  await page.getByText('用户授权', { exact: true }).click();
+  const first = page.waitForResponse('**/admin/permissions/users/11');
+  await selectUser(page, '用户甲 (USER)');
+  await selectUser(page, '用户乙 (USER)');
+  const org = page.getByPlaceholder('多个标签使用英文逗号分隔');
+  await expect(org).toHaveValue('新组织');
+  delay.release();
+  await (await first).finished();
+  await page.route('**/admin/permissions/users/11', route =>
+    route.fulfill({ json: { code: 500, message: '授权读取失败' } })
+  );
+  const sent = page.waitForRequest('**/admin/permissions/users/22');
+  await page.getByRole('button', { name: '保存用户授权' }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ roleIds: [2], orgTags: ['新组织'] });
+  await selectUser(page, '用户甲 (USER)');
+  await expect(page.getByText('授权读取失败')).toBeVisible();
+  await expect(org).toHaveValue('');
+  await expect(page.getByRole('button', { name: '保存用户授权' })).toBeDisabled();
+});
+
+async function openSales(page: Page) {
+  await page.goto('/#/store', { waitUntil: 'domcontentloaded' });
+  await page.getByText('销售账单', { exact: true }).click();
+  await expect(page.getByPlaceholder('客户姓名')).toBeVisible();
+}
+
+for (const action of ['取消编辑', '保存修改']) {
+  test(`${action}后新账单不带旧客户的验光、付款和单据信息`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-26T23:00:00Z'));
+    await openSales(page);
+    await page.getByRole('button', { name: /^编\s*辑$/ }).click();
+    const edit = action === '保存修改' ? page.waitForRequest('**/store/sales-bills/1') : null;
+    await page.getByRole('button', { name: action }).click();
+    if (edit) {
+      const update = (await edit).postDataJSON();
+      expect(update).toMatchObject({
+        leftMyopiaDegree: 350,
+        rightAxis: 80,
+        pupillaryDistance: 60,
+        paymentMethod: 'ALIPAY'
+      });
+      expect(update).not.toHaveProperty('items');
+      expect(update).not.toHaveProperty('autoOutbound');
+    }
+    await expect(page.getByPlaceholder('客户姓名')).toHaveValue('');
+    await page.getByPlaceholder('客户姓名').fill('客户乙');
+    await page.getByPlaceholder('手机号', { exact: true }).fill('002');
+    const sent = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/store/sales-bills'));
+    await page.getByRole('button', { name: '保存账单' }).click();
+    const body = (await sent).postDataJSON();
+    expect(body).toMatchObject({
+      customerName: '客户乙',
+      customerPhone: '002',
+      paymentMethod: 'CASH',
+      purchaseDate: '2026-12-27',
+      leftMyopiaDegree: null,
+      rightAxis: null,
+      pupillaryDistance: null,
+      items: []
+    });
+    expect(body).not.toHaveProperty('id');
+    expect(body).not.toHaveProperty('billNo');
+  });
+}
+
+test('含出库明细的销售账单双击保存只发送一次请求', async ({ page }) => {
+  const delay = holdResponse();
+  const posts: unknown[] = [];
+  await page.route('**/store/sales-bills', async route => {
+    if (route.request().method() === 'GET') return route.fallback();
+    posts.push(route.request().postDataJSON());
+    await delay.pending;
+    return respond(route, {});
+  });
+  await openSales(page);
+  await page.getByPlaceholder('客户姓名').fill('客户乙');
+  await page.getByPlaceholder('手机号', { exact: true }).fill('002');
+  await page.locator('.n-tab-pane:visible .n-base-selection').last().click();
+  await page.getByText('S1 - 测试镜片', { exact: true }).click();
+  await page.getByRole('button', { name: '添加商品明细' }).click();
+  const save = page.getByRole('button', { name: '保存账单' });
+  await save.dblclick();
+  await expect(save).toBeDisabled();
+  delay.release();
+  await expect(page.getByPlaceholder('客户姓名')).toHaveValue('');
+  expect(posts).toEqual([
+    expect.objectContaining({ autoOutbound: true, items: [expect.objectContaining({ productSku: 'S1' })] })
+  ]);
+});
+
+test('导入 A 时再选 B 不得重发 A，显示行级错误', async ({ page }) => {
+  const delay = holdResponse();
+  const files: string[] = [];
+  await page.route('**/store/sales-bills/import', async route => {
+    const name = route
+      .request()
+      .postDataBuffer()
+      ?.toString()
+      .match(/filename="(.*?)"/)?.[1];
+    files.push(name || '');
+    if (name === 'A.csv') await delay.pending;
+    return respond(route, { successCount: 2, failureCount: 1, errors: [{ rowNumber: 4, message: '日期格式错误' }] });
+  });
+  await page.goto('/#/store', { waitUntil: 'domcontentloaded' });
+  const input = page.locator('input[type="file"]');
+  async function upload(name: string) {
+    await input.setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('mock') });
+    await expect.poll(() => files).toContain(name);
+  }
+  await upload('A.csv');
+  await upload('B.csv');
+  delay.release();
+  expect(files).toEqual(['A.csv', 'B.csv']);
+  await expect(page.getByText(/第 4 行.*日期格式错误/).first()).toBeVisible();
+});
+
+test('销售明细不能漏交选中的商品，可以移除误加的商品', async ({ page }) => {
+  await openSales(page);
+  const sku = page.locator('.n-tab-pane:visible .n-base-selection').last();
+  await sku.click();
+  await expect(page.getByText('S1 - 测试镜片')).toBeVisible();
+  await expect(page.getByText('S2 - 已停用')).toHaveCount(0);
+  await page.getByText('S1 - 测试镜片').click();
+  const save = page.getByRole('button', { name: '保存账单' });
+  await expect(save).toBeDisabled();
+  await page.getByRole('button', { name: '添加商品明细' }).click();
+  await expect(save).toBeEnabled();
+  await page.getByRole('button', { name: /^移\s*除$/ }).click();
+  await expect(page.getByText('已添加 0 条商品明细')).toBeVisible();
+});
+
+test('只读门店用户可以查账但无法录入商品和销售明细', async ({ page }) => {
+  await page.route('**/users/me', route =>
+    respond(route, {
+      id: 11,
+      username: '只读',
+      role: 'USER',
+      permissions: ['store.product.view', 'store.sales-bill.view']
+    })
+  );
+  await page.goto('/#/store', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText('测试镜片')).toBeVisible();
+  await expect(page.getByPlaceholder('SKU', { exact: true })).toHaveCount(0);
+  await page.getByText('销售账单', { exact: true }).click();
+  await expect(page.getByText('客户甲')).toBeVisible();
+  await expect(page.getByRole('button', { name: '添加商品明细' })).toHaveCount(0);
+});
+
+test('只有模板下载权限时不提示缺少经营台权限', async ({ page }) => {
+  await page.route('**/users/me', route =>
+    respond(route, { id: 11, username: '模板', role: 'USER', permissions: ['store.sales-bill.template.download'] })
+  );
+  await page.goto('/#/store', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('button', { name: 'Excel 模板' })).toBeVisible();
+  await expect(page.getByText(/尚未获得眼镜店经营台权限/)).toHaveCount(0);
+});
+
+test('客户历史切换后不再显示旧客户的修改记录，编辑自动转到销售页', async ({ page }) => {
+  await page.route('**/store/sales-bills/1/changes', route =>
+    respond(route, [{ billId: 1, billNo: '模拟单甲', beforeSnapshot: '甲修改前', afterSnapshot: '甲修改后' }])
+  );
+  await page.goto('/#/store', { waitUntil: 'domcontentloaded' });
+  await page.getByText('客户历史', { exact: true }).click();
+  const phone = page.getByPlaceholder('输入手机号');
+  const search = page.getByRole('button', { name: /^查\s*询$/ });
+  await phone.fill('001');
+  await search.click();
+  await page.getByRole('button', { name: '修改记录' }).click();
+  await expect(page.getByText('甲修改前')).toBeVisible();
+  await phone.fill('002');
+  await search.click();
+  await expect(page.getByText('客户乙')).toBeVisible();
+  await expect(page.getByText('甲修改前')).toHaveCount(0);
+  await expect(page.getByText('左眼模拟值', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: /^编\s*辑$/ }).click();
+  await expect(page.getByPlaceholder('客户姓名')).toHaveValue('客户乙');
+});
+
+test('在销售页查修改记录会切到客户历史，迟到的快照不会显示在新客户名下', async ({ page }) => {
+  const delay = holdResponse();
+  await page.route('**/store/sales-bills/1/changes', async route => {
+    await delay.pending;
+    await respond(route, [{ billId: 1, billNo: '模拟单甲', beforeSnapshot: '过期快照' }]);
+  });
+  await openSales(page);
+  const response = page.waitForResponse('**/store/sales-bills/1/changes');
+  await page.getByRole('button', { name: '修改记录' }).click();
+  const phone = page.getByPlaceholder('输入手机号');
+  await expect(phone).toHaveValue('001');
+  await phone.fill('002');
+  await page.getByRole('button', { name: /^查\s*询$/ }).click();
+  await expect(page.getByText('客户乙')).toBeVisible();
+  delay.release();
+  await (await response).finished();
+  await expect(page.getByText('过期快照')).toHaveCount(0);
+});

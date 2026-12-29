@@ -16,6 +16,7 @@ const authStore = useAuthStore();
 const previewVisible = ref(false);
 const previewFileName = ref('');
 const previewFileMd5 = ref('');
+const previewOwnerId = ref<string>();
 
 async function apiFn(params: Api.Common.CommonSearchParams = {}): Promise<FlatResponseData<Api.KnowledgeBase.List>> {
   const response = await request<Api.KnowledgeBase.UploadTask[] | Api.KnowledgeBase.List>({
@@ -44,8 +45,17 @@ async function apiFn(params: Api.Common.CommonSearchParams = {}): Promise<FlatRe
   };
 }
 
+function isOwnFile(row: Api.KnowledgeBase.UploadTask) {
+  return String(row.userId) === String(authStore.userInfo.id);
+}
+
 function canManageFile(row: Api.KnowledgeBase.UploadTask) {
-  return authStore.isAdmin || String(row.userId) === String(authStore.userInfo.id);
+  return Boolean(row.userId) && (authStore.isAdmin || isOwnFile(row));
+}
+
+// 内容摘要相同的文件仍有不同归属。服务端记录和本地上传任务统一使用同一业务键。
+function fileKey(row: Api.KnowledgeBase.UploadTask) {
+  return `${row.userId}:${row.fileMd5}`;
 }
 
 function renderIcon(fileName: string) {
@@ -57,18 +67,18 @@ function renderIcon(fileName: string) {
   return null;
 }
 
-// 处理文件预览
-function handleFilePreview(fileName: string, fileMd5: string) {
-  previewFileName.value = fileName;
-  previewFileMd5.value = fileMd5;
+function handleFilePreview(row: Api.KnowledgeBase.UploadTask) {
+  previewFileName.value = row.fileName;
+  previewFileMd5.value = row.fileMd5;
+  previewOwnerId.value = row.userId;
   previewVisible.value = true;
 }
 
-// 关闭文件预览
 function closeFilePreview() {
   previewVisible.value = false;
   previewFileName.value = '';
   previewFileMd5.value = '';
+  previewOwnerId.value = undefined;
 }
 
 const { columns, columnChecks, data, getData, loading, mobilePagination } = useTable({
@@ -84,13 +94,13 @@ const { columns, columnChecks, data, getData, loading, mobilePagination } = useT
         <div class="flex items-center">
           {renderIcon(row.fileName)}
           <NEllipsis lineClamp={2} tooltip>
-            <span
-              class="cursor-pointer transition-colors hover:text-primary"
-              onClick={() => handleFilePreview(row.fileName, row.fileMd5)}
-            >
+            <span class="cursor-pointer transition-colors hover:text-primary" onClick={() => handleFilePreview(row)}>
               {row.fileName}
             </span>
           </NEllipsis>
+          {authStore.isAdmin && !isOwnFile(row) && row.userId ? (
+            <span class="ml-8px shrink-0 text-xs text-stone-500">上传人 {row.userId}</span>
+          ) : null}
         </div>
       )
     },
@@ -161,14 +171,14 @@ const { columns, columnChecks, data, getData, loading, mobilePagination } = useT
       width: 180,
       render: row => (
         <div class="flex gap-4">
-          {canManageFile(row) ? renderResumeUploadButton(row) : null}
-          <NButton type="primary" ghost size="small" onClick={() => handleFilePreview(row.fileName, row.fileMd5)}>
+          {isOwnFile(row) ? renderResumeUploadButton(row) : null}
+          <NButton type="primary" ghost size="small" onClick={() => handleFilePreview(row)}>
             预览
           </NButton>
           {canManageFile(row) ? (
-            <NPopconfirm onPositiveClick={() => handleDelete(row.fileMd5)}>
+            <NPopconfirm onPositiveClick={() => handleDelete(row)}>
               {{
-                default: () => '确认删除当前文件吗？',
+                default: () => (isOwnFile(row) ? '确认删除当前文件吗？' : `确认删除上传人 ${row.userId} 的文件吗？`),
                 trigger: () => (
                   <NButton type="error" ghost size="small">
                     删除
@@ -185,26 +195,29 @@ const { columns, columnChecks, data, getData, loading, mobilePagination } = useT
 
 const store = useKnowledgeBaseStore();
 const { tasks } = storeToRefs(store);
+const taskByKey = computed(() => new Map(tasks.value.map(task => [fileKey(task), task])));
 const tableTasks = computed(() => {
-  const remoteRows = data.value.map(item => tasks.value.find(task => task.fileMd5 === item.fileMd5) || item);
+  const remoteRows = data.value.map(item => taskByKey.value.get(fileKey(item)) ?? item);
+  const remoteKeys = new Set(remoteRows.map(fileKey));
   const localRows = tasks.value.filter(
-    task =>
-      task.file && task.status !== UploadStatus.Completed && !remoteRows.some(item => item.fileMd5 === task.fileMd5)
+    task => task.file && isOwnFile(task) && task.status !== UploadStatus.Completed && !remoteKeys.has(fileKey(task))
   );
 
   return [...localRows, ...remoteRows];
 });
 
-onMounted(async () => {
-  await getList();
-});
+onMounted(getData);
 
 function syncTaskFromServer(target: Api.KnowledgeBase.UploadTask, source: Api.KnowledgeBase.UploadTask) {
   const isLocalUploading =
     target.file && (target.status === UploadStatus.Pending || target.status === UploadStatus.Uploading);
-  const status = source.status === UploadStatus.Uploading && !isLocalUploading ? UploadStatus.Break : source.status;
+  // 后端状态 2 表示正在合并，不能当成本地等待上传的任务再次启动。
+  let status = source.status;
+  if (status === UploadStatus.Pending) status = UploadStatus.Uploading;
+  if (source.status === UploadStatus.Uploading) status = isLocalUploading ? target.status : UploadStatus.Break;
 
   Object.assign(target, {
+    id: source.id,
     fileName: source.fileName,
     totalSize: source.totalSize,
     status,
@@ -224,44 +237,38 @@ function syncTaskFromServer(target: Api.KnowledgeBase.UploadTask, source: Api.Kn
   });
 }
 
-/** 异步获取列表函数 该函数主要用于更新或初始化上传任务列表 它首先调用getData函数获取数据，然后根据获取到的数据状态更新任务列表 */
-async function getList() {
-  await getData();
-
-  data.value.forEach(item => {
-    const index = tasks.value.findIndex(task => task.fileMd5 === item.fileMd5);
-    if (index !== -1) {
-      syncTaskFromServer(tasks.value[index], item);
-    } else if (item.status === UploadStatus.Completed) {
-      tasks.value.push(item);
-    } else if (!tasks.value.some(task => task.fileMd5 === item.fileMd5)) {
-      item.status = UploadStatus.Break;
-      tasks.value.push(item);
-    }
+// 翻页、手工刷新和轮询都由表格更新 data，不能只在首次加载时同步。
+watch(data, rows => {
+  const existing = taskByKey.value;
+  rows.forEach(item => {
+    const task = existing.get(fileKey(item));
+    const target = task ?? { ...item };
+    syncTaskFromServer(target, item);
+    if (!task) tasks.value.push(target);
   });
-}
+});
 
-async function handleDelete(fileMd5: string) {
-  const index = tasks.value.findIndex(task => task.fileMd5 === fileMd5);
+async function handleDelete(row: Api.KnowledgeBase.UploadTask) {
+  if (!canManageFile(row)) return;
+  const task = taskByKey.value.get(fileKey(row));
+  if (!task) return;
+  task.requestIds?.forEach(requestId => request.cancelRequest(requestId));
 
-  if (index !== -1) {
-    tasks.value[index].requestIds?.forEach(requestId => {
-      request.cancelRequest(requestId);
+  if (task.id || !task.file || task.uploadedChunks?.length) {
+    const { error } = await request({
+      url: `/documents/${task.fileMd5}`,
+      method: 'DELETE',
+      params: { ownerId: task.userId }
     });
+    if (error) return;
   }
 
-  // 如果文件一个分片也没有上传完成，则直接删除
-  if (tasks.value[index].uploadedChunks && tasks.value[index].uploadedChunks.length === 0) {
-    tasks.value.splice(index, 1);
-    return;
-  }
-
-  const { error } = await request({ url: `/documents/${fileMd5}`, method: 'DELETE' });
-  if (!error) {
-    tasks.value.splice(index, 1);
-    window.$message?.success('删除成功');
-    await getData();
-  }
+  // 并发删除、退出或重新上传后，旧下标可能已经指向别的文件。
+  const index = tasks.value.indexOf(task);
+  if (index < 0) return;
+  tasks.value.splice(index, 1);
+  window.$message?.success('删除成功');
+  await getData();
 }
 
 // #region 文件上传
@@ -278,7 +285,6 @@ function handleSearch() {
 }
 // #endregion
 
-// 渲染上传状态
 function renderStatus(status: UploadStatus, percentage: number) {
   if (status === UploadStatus.Completed) return <NTag type="success">已完成</NTag>;
   else if (status === UploadStatus.Break) return <NTag type="error">上传中断</NTag>;
@@ -322,17 +328,18 @@ function canRetryVectorization(row: Api.KnowledgeBase.UploadTask) {
 async function handleRetryVectorization(row: Api.KnowledgeBase.UploadTask) {
   const { error } = await request({
     url: `/documents/${row.fileMd5}/vectorization/retry`,
-    method: 'POST'
+    method: 'POST',
+    params: { ownerId: row.userId }
   });
 
-  if (error) return;
+  if (error || !tasks.value.includes(row)) return;
 
   row.vectorizationStatus = 'PROCESSING';
   row.vectorizationErrorMessage = null;
   row.actualEmbeddingTokens = undefined;
   row.actualChunkCount = undefined;
   window.$message?.success('已提交异步向量化重试任务');
-  await getList();
+  await getData();
 }
 
 function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
@@ -430,7 +437,7 @@ function scheduleVectorizationPolling() {
   }
 
   vectorizationPollingTimer = window.setTimeout(async () => {
-    await getList();
+    await getData();
     scheduleVectorizationPolling();
   }, 3000);
 }
@@ -438,7 +445,7 @@ function scheduleVectorizationPolling() {
 watch(
   () =>
     tasks.value
-      .map(item => `${item.fileMd5}:${item.vectorizationStatus || ''}:${item.actualEmbeddingTokens ?? ''}`)
+      .map(item => `${fileKey(item)}:${item.vectorizationStatus || ''}:${item.actualEmbeddingTokens ?? ''}`)
       .join('|'),
   () => {
     scheduleVectorizationPolling();
@@ -492,21 +499,11 @@ async function onBeforeUpload(
     return false;
   }
   loading.value = true;
-  const { error, data: progress } = await request<Api.KnowledgeBase.Progress>({
-    url: '/upload/status',
-    params: { file_md5: row.fileMd5 }
-  });
-  if (!error) {
-    row.file = options.file.file!;
-    row.status = UploadStatus.Pending;
-    row.progress = progress.progress;
-    row.uploadedChunks = progress.uploaded;
-    store.startUpload();
+  try {
+    return await store.resumeUpload(row, options.file.file!);
+  } finally {
     loading.value = false;
-    return true;
   }
-  loading.value = false;
-  return false;
 }
 </script>
 
@@ -514,7 +511,7 @@ async function onBeforeUpload(
   <div class="min-h-500px flex-col-stretch gap-16px overflow-hidden lt-sm:overflow-auto">
     <NCard title="文件列表" :bordered="false" size="small" class="sm:flex-1-hidden card-wrapper">
       <template #header-extra>
-        <TableHeaderOperation v-model:columns="columnChecks" :loading="loading" @add="handleUpload" @refresh="getList">
+        <TableHeaderOperation v-model:columns="columnChecks" :loading="loading" @add="handleUpload" @refresh="getData">
           <template #prefix>
             <NButton size="small" ghost type="primary" @click="handleSearch">
               <template #icon>
@@ -534,7 +531,7 @@ async function onBeforeUpload(
         :scroll-x="962"
         :loading="loading"
         remote
-        :row-key="row => row.id"
+        :row-key="fileKey"
         :pagination="mobilePagination"
         class="sm:h-full"
       />
@@ -542,12 +539,12 @@ async function onBeforeUpload(
     <UploadDialog v-model:visible="uploadVisible" />
     <SearchDialog v-model:visible="searchVisible" />
 
-    <!-- 文件预览弹窗 -->
     <NModal v-model:show="previewVisible" class="document-preview-modal" :auto-focus="false">
       <div class="document-preview-modal-shell">
         <FilePreview
           :file-name="previewFileName"
           :file-md5="previewFileMd5"
+          :owner-id="previewOwnerId"
           :visible="previewVisible"
           @close="closeFilePreview"
         />
@@ -557,10 +554,6 @@ async function onBeforeUpload(
 </template>
 
 <style scoped lang="scss">
-.file-list-container {
-  transition: width 0.3s ease;
-}
-
 :deep() {
   .n-progress-icon.n-progress-icon--as-text {
     white-space: nowrap;

@@ -11,5 +11,3 @@ defineOptions({
     </a>
   </DarkModeContainer>
 </template>
-
-<style scoped></style>

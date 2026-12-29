@@ -92,17 +92,11 @@ public class UserTokenRecord {
     @CreationTimestamp
     private LocalDateTime createdAt;
 
-    /**
-     * Token 类型枚举
-     */
     public enum TokenType {
         LLM,          // LLM Token
         EMBEDDING     // Embedding Token
     }
 
-    /**
-     * 变动类型枚举
-     */
     public enum ChangeType {
         INCREASE,     // 增加（充值、赠送等）
         CONSUME       // 消耗（对话使用等）

@@ -32,14 +32,12 @@ public class AuthController {
                 return ResponseEntity.badRequest().body(Map.of("code", 400, "message", "Refresh token cannot be empty"));
             }
 
-            // 验证refreshToken是否有效（这里我们用相同的验证逻辑）
             if (!jwtUtils.validateRefreshToken(request.refreshToken())) {
                 LogUtils.logUserOperation("anonymous", "REFRESH_TOKEN", "validation", "FAILED_INVALID_REFRESH_TOKEN");
                 monitor.end("刷新token失败：refreshToken无效");
                 return ResponseEntity.status(401).body(Map.of("code", 401, "message", "Invalid refresh token"));
             }
 
-            // 从refreshToken中提取用户名
             username = jwtUtils.extractUsernameFromToken(request.refreshToken());
             if (username == null || username.isEmpty()) {
                 LogUtils.logUserOperation("anonymous", "REFRESH_TOKEN", "extraction", "FAILED_NO_USERNAME");
@@ -47,7 +45,6 @@ public class AuthController {
                 return ResponseEntity.status(401).body(Map.of("code", 401, "message", "Cannot extract username from refresh token"));
             }
 
-            // 生成新的token和refreshToken
             String newToken = jwtUtils.generateToken(username);
             String newRefreshToken = jwtUtils.generateRefreshToken(username);
 
@@ -82,5 +79,4 @@ public class AuthController {
     }
 }
 
-// 刷新Token请求记录类
 record RefreshTokenRequest(String refreshToken) {}

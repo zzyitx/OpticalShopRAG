@@ -27,7 +27,6 @@ public class LlmProviderRouter {
     private static final Logger logger = LoggerFactory.getLogger(LlmProviderRouter.class);
     private static final int REACT_HISTORY_MAX_MESSAGES = 6;
     private static final int REACT_HISTORY_MAX_CONTENT_CHARS = 800;
-    private static final int DEFAULT_REACT_MAX_COMPLETION_TOKENS = 2000;
     private static final int REACT_STREAM_BATCH_SIZE = 64;
     private static final int REACT_STREAM_BATCH_TIMEOUT_MS = 200;
     private static final int REACT_STREAM_PREFETCH = 1;
@@ -48,66 +47,6 @@ public class LlmProviderRouter {
         this.usageQuotaService = usageQuotaService;
         this.modelProviderConfigService = modelProviderConfigService;
         this.objectMapper = objectMapper;
-    }
-
-    public StreamHandle streamResponse(String requesterId,
-                                       String userMessage,
-                                       String context,
-                                       List<Map<String, String>> history,
-                                       Consumer<String> onChunk,
-                                       Consumer<Throwable> onError,
-                                       Consumer<StreamCompletion> onComplete) {
-
-        ModelProviderConfigService.ActiveProviderView provider = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
-        Map<String, Object> request = buildRequest(provider.model(), userMessage, context, history);
-        @SuppressWarnings("unchecked")
-        List<Map<String, String>> messages = (List<Map<String, String>>) request.get("messages");
-        int estimatedPromptTokens = usageQuotaService.estimateChatTokens(messages);
-        int maxCompletionTokens = aiProperties.getGeneration().getMaxTokens() != null
-                ? aiProperties.getGeneration().getMaxTokens()
-                : 2000;
-        UsageQuotaService.TokenReservationBundle reservation = rateLimitService.reserveLlmUsage(
-                requesterId, estimatedPromptTokens, maxCompletionTokens);
-        StreamUsageTracker usageTracker = new StreamUsageTracker(reservation, estimatedPromptTokens);
-
-        try {
-            Disposable subscription = buildClient(provider)
-                    .post()
-                    .uri("/chat/completions")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(request)
-                    .retrieve()
-                    .bodyToFlux(String.class)
-                    .subscribe(
-                            chunk -> processChunk(chunk, usageTracker, onChunk),
-                            error -> {
-                                settleUsage(usageTracker);
-                                onError.accept(error);
-                            },
-                            () -> {
-                                settleUsage(usageTracker);
-                                logger.info("LLM 流式响应完成: provider={}, model={}, finishReason={}, promptTokens={}, completionTokens={}, responseChars={}",
-                                        provider.provider(),
-                                        provider.model(),
-                                        usageTracker.finishReason == null ? "unknown" : usageTracker.finishReason,
-                                        usageTracker.promptTokens,
-                                        usageTracker.completionTokens,
-                                        usageTracker.responseContent.length());
-                                if (onComplete != null) {
-                                    onComplete.accept(new StreamCompletion(
-                                            usageTracker.finishReason,
-                                            usageTracker.promptTokens,
-                                            usageTracker.completionTokens,
-                                            usageTracker.responseContent.length()
-                                    ));
-                                }
-                            }
-                    );
-            return new StreamHandle(subscription, () -> settleUsage(usageTracker));
-        } catch (Exception exception) {
-            usageQuotaService.abortReservation(reservation);
-            throw exception;
-        }
     }
 
     public List<Map<String, Object>> buildReActMessages(String userMessage,
@@ -251,22 +190,11 @@ public class LlmProviderRouter {
                             chunks -> handleBufferedReActChunks(chunks, accumulator, onChunk),
                             error -> {
                                 logProviderError("ReAct 流式回合调用失败", error);
-                                settleReActStreamUsage(accumulator);
-                                onError.accept(error);
+                                finishStream(accumulator, error, onError, onComplete);
                             },
-                            () -> {
-                                settleReActStreamUsage(accumulator);
-                                ReActTurn turn = accumulator.toTurn();
-                                logger.info("ReAct 流式回合完成: provider={}, model={}, finishReason={}, toolCalls={}, contentChars={}",
-                                        provider.provider(),
-                                        provider.model(),
-                                        turn.finishReason(),
-                                        turn.toolCalls().size(),
-                                        turn.content().length());
-                                onComplete.accept(turn);
-                            }
+                            () -> finishStream(accumulator, null, onError, onComplete)
                     );
-            return new StreamHandle(subscription, () -> settleReActStreamUsage(accumulator));
+            return new StreamHandle(subscription, () -> finishStream(accumulator, null, onError, null));
         } catch (Exception exception) {
             usageQuotaService.abortReservation(reservation);
             throw exception;
@@ -323,65 +251,12 @@ public class LlmProviderRouter {
         return request;
     }
 
-    private Map<String, Object> buildRequest(String model,
-                                             String userMessage,
-                                             String context,
-                                             List<Map<String, String>> history) {
-        Map<String, Object> request = new java.util.HashMap<>();
-        request.put("model", model);
-        request.put("messages", buildMessages(userMessage, context, history));
-        request.put("stream", true);
-        request.put("stream_options", Map.of("include_usage", true));
-        applyDeepSeekV4RequestOptions(request, model);
-
-        AiProperties.Generation gen = aiProperties.getGeneration();
-        if (gen.getTemperature() != null) {
-            request.put("temperature", gen.getTemperature());
-        }
-        if (gen.getTopP() != null) {
-            request.put("top_p", gen.getTopP());
-        }
-        if (gen.getMaxTokens() != null) {
-            request.put("max_tokens", gen.getMaxTokens());
-        }
-        return request;
-    }
-
     private void applyDeepSeekV4RequestOptions(Map<String, Object> request, String model) {
         // 当前问数链路使用有时限的工具循环，显式关闭 V4 默认思考，避免思考开销耗尽回复时限。
         // 仅向已支持该协议的云端模型发送专有参数，兼容本地 Ollama 和其他 OpenAI 兼容服务。
         if ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model)) {
             request.put("thinking", Map.of("type", "disabled"));
         }
-    }
-
-    private List<Map<String, String>> buildMessages(String userMessage,
-                                                    String context,
-                                                    List<Map<String, String>> history) {
-        List<Map<String, String>> messages = new ArrayList<>();
-        AiProperties.Prompt promptCfg = aiProperties.getPrompt();
-
-        StringBuilder sysBuilder = new StringBuilder();
-        if (promptCfg.getRules() != null) {
-            sysBuilder.append(promptCfg.getRules()).append("\n\n");
-        }
-
-        String refStart = promptCfg.getRefStart() != null ? promptCfg.getRefStart() : "<<REF>>";
-        String refEnd = promptCfg.getRefEnd() != null ? promptCfg.getRefEnd() : "<<END>>";
-        sysBuilder.append(refStart).append("\n");
-        if (context != null && !context.isEmpty()) {
-            sysBuilder.append(context);
-        } else {
-            sysBuilder.append(promptCfg.getNoResultText() != null ? promptCfg.getNoResultText() : "（本轮无检索结果）").append("\n");
-        }
-        sysBuilder.append(refEnd);
-
-        messages.add(Map.of("role", "system", "content", sysBuilder.toString()));
-        if (history != null && !history.isEmpty()) {
-            messages.addAll(history);
-        }
-        messages.add(Map.of("role", "user", "content", userMessage));
-        return messages;
     }
 
     private Map<String, Object> newMessage(String role, String content) {
@@ -436,7 +311,9 @@ public class LlmProviderRouter {
         for (Map<String, Object> message : messages) {
             tokens += 8;
             tokens += usageQuotaService.estimateTextTokens(String.valueOf(message.getOrDefault("role", "")));
-            tokens += usageQuotaService.estimateTextTokens(String.valueOf(message.getOrDefault("content", "")));
+            if (message.get("content") != null) {
+                tokens += usageQuotaService.estimateTextTokens(message.get("content").toString());
+            }
             Object reasoningContent = message.get("reasoning_content");
             if (reasoningContent != null) {
                 tokens += usageQuotaService.estimateTextTokens(String.valueOf(reasoningContent));
@@ -455,6 +332,11 @@ public class LlmProviderRouter {
             }
         }
         return Math.max(tokens, 1);
+    }
+
+    private int completionTokens(int reported, Map<String, Object> assistantMessage) {
+        // 完整消息已含正文、推理和工具参数。供应商缺少有效用量时只估算一次。
+        return reported > 0 ? reported : estimateObjectMessagesTokens(List.of(assistantMessage));
     }
 
     private ReActTurn parseReActTurn(String responseBody, int estimatedPromptTokens) {
@@ -497,59 +379,18 @@ public class LlmProviderRouter {
             }
 
             JsonNode usage = root.path("usage");
-            int promptTokens = usage.path("prompt_tokens").asInt(estimatedPromptTokens);
-            int completionTokens = usage.path("completion_tokens").asInt(
-                    usageQuotaService.estimateTextTokens(messageNode.path("content").asText(""))
-                            + estimateObjectMessagesTokens(List.of(assistantMessage))
-            );
+            int promptTokens = usage.path("prompt_tokens").asInt();
+            int completionTokens = completionTokens(usage.path("completion_tokens").asInt(), assistantMessage);
             return new ReActTurn(
                     messageNode.path("content").asText("").trim(),
                     toolCalls,
                     assistantMessage,
                     choice.path("finish_reason").asText("unknown"),
-                    promptTokens,
+                    promptTokens > 0 ? promptTokens : estimatedPromptTokens,
                     completionTokens
             );
         } catch (Exception exception) {
             throw new RuntimeException("解析 ReAct 模型响应失败", exception);
-        }
-    }
-
-    private void processChunk(String rawChunk, StreamUsageTracker usageTracker, Consumer<String> onChunk) {
-        try {
-            for (String chunk : extractPayloads(rawChunk)) {
-                if ("[DONE]".equals(chunk)) {
-                    continue;
-                }
-
-                JsonNode node = objectMapper.readTree(chunk);
-                JsonNode usageNode = node.path("usage");
-                if (usageNode.isObject()) {
-                    usageTracker.promptTokens = usageNode.path("prompt_tokens").asInt(usageTracker.promptTokens);
-                    usageTracker.completionTokens = usageNode.path("completion_tokens").asInt(usageTracker.completionTokens);
-                }
-
-                JsonNode choiceNode = node.path("choices").path(0);
-                JsonNode finishReasonNode = choiceNode.path("finish_reason");
-                if (!finishReasonNode.isMissingNode() && !finishReasonNode.isNull()) {
-                    String finishReason = finishReasonNode.asText("");
-                    if (!finishReason.isBlank()) {
-                        usageTracker.finishReason = finishReason;
-                    }
-                }
-
-                String content = node.path("choices")
-                        .path(0)
-                        .path("delta")
-                        .path("content")
-                        .asText("");
-                if (!content.isEmpty()) {
-                    usageTracker.responseContent.append(content);
-                    onChunk.accept(content);
-                }
-            }
-        } catch (Exception exception) {
-            logger.error("处理模型响应数据块失败: {}", exception.getMessage(), exception);
         }
     }
 
@@ -558,8 +399,13 @@ public class LlmProviderRouter {
                                            Consumer<String> onChunk) {
         // 每个碎片都要解析工具调用和用量，只有正文按批次合并后推送。
         StringBuilder batchContent = new StringBuilder();
-        for (String chunk : chunks) {
-            processReActStreamChunk(chunk, accumulator, batchContent);
+        synchronized (accumulator) {
+            if (accumulator.finished) {
+                return;
+            }
+            for (String chunk : chunks) {
+                processReActStreamChunk(chunk, accumulator, batchContent);
+            }
         }
         if (!batchContent.isEmpty()) {
             onChunk.accept(batchContent.toString());
@@ -645,63 +491,45 @@ public class LlmProviderRouter {
         return payloads;
     }
 
-    private void settleUsage(StreamUsageTracker usageTracker) {
-        if (usageTracker == null || usageTracker.settled) {
+    private void finishStream(ReActStreamAccumulator accumulator, Throwable providerError,
+                              Consumer<Throwable> onError, Consumer<ReActTurn> onComplete) {
+        // 取消、出错和完成只能有一个调用方取得已冻结的用量。持锁期间不调用账本或上层回调。
+        synchronized (accumulator) {
+            if (accumulator.finished) {
+                return;
+            }
+            accumulator.finished = true;
+        }
+        ReActTurn turn;
+        try {
+            turn = accumulator.toTurn();
+            usageQuotaService.settleReservation(accumulator.reservation, turn.promptTokens() + turn.completionTokens());
+        } catch (RuntimeException settlementError) {
+            // 分项结算可能已有部分生效，不能重放整笔或全额退回。必须唤醒等待回合结束的线程。
+            if (providerError != null && providerError != settlementError) {
+                providerError.addSuppressed(settlementError);
+            }
+            logger.error("ReAct 回合用量结算失败", settlementError);
+            onError.accept(providerError == null ? settlementError : providerError);
             return;
         }
-
-        usageTracker.settled = true;
-        int actualPromptTokens = usageTracker.promptTokens > 0
-                ? usageTracker.promptTokens
-                : usageTracker.estimatedPromptTokens;
-        int actualCompletionTokens = usageTracker.completionTokens > 0
-                ? usageTracker.completionTokens
-                : usageQuotaService.estimateTextTokens(usageTracker.responseContent.toString());
-
-        usageQuotaService.settleReservation(usageTracker.reservation, actualPromptTokens + actualCompletionTokens);
-    }
-
-    private void settleReActStreamUsage(ReActStreamAccumulator accumulator) {
-        if (accumulator == null || accumulator.settled) {
-            return;
-        }
-
-        accumulator.settled = true;
-        int actualPromptTokens = accumulator.promptTokens > 0
-                ? accumulator.promptTokens
-                : accumulator.estimatedPromptTokens;
-        int actualCompletionTokens = accumulator.completionTokens > 0
-                ? accumulator.completionTokens
-                : usageQuotaService.estimateTextTokens(accumulator.content.toString())
-                + estimateObjectMessagesTokens(List.of(accumulator.assistantMessage()));
-        usageQuotaService.settleReservation(accumulator.reservation, actualPromptTokens + actualCompletionTokens);
-    }
-
-    private static final class StreamUsageTracker {
-        private final UsageQuotaService.TokenReservationBundle reservation;
-        private final int estimatedPromptTokens;
-        private final StringBuilder responseContent = new StringBuilder();
-        private volatile int promptTokens;
-        private volatile int completionTokens;
-        private volatile String finishReason;
-        private volatile boolean settled;
-
-        private StreamUsageTracker(UsageQuotaService.TokenReservationBundle reservation, int estimatedPromptTokens) {
-            this.reservation = reservation;
-            this.estimatedPromptTokens = estimatedPromptTokens;
+        if (providerError != null) {
+            onError.accept(providerError);
+        } else if (onComplete != null) {
+            onComplete.accept(turn);
         }
     }
 
-    private static final class ReActStreamAccumulator {
+    private final class ReActStreamAccumulator {
         private final UsageQuotaService.TokenReservationBundle reservation;
         private final int estimatedPromptTokens;
         private final StringBuilder content = new StringBuilder();
         private final StringBuilder reasoningContent = new StringBuilder();
         private final Map<Integer, StreamingToolCall> toolCalls = new LinkedHashMap<>();
-        private volatile int promptTokens;
-        private volatile int completionTokens;
-        private volatile String finishReason;
-        private volatile boolean settled;
+        private int promptTokens;
+        private int completionTokens;
+        private String finishReason;
+        private boolean finished;
 
         private ReActStreamAccumulator(UsageQuotaService.TokenReservationBundle reservation, int estimatedPromptTokens) {
             this.reservation = reservation;
@@ -778,7 +606,7 @@ public class LlmProviderRouter {
                 String argumentsJson = String.valueOf(function.getOrDefault("arguments", "{}"));
                 Map<String, Object> arguments;
                 try {
-                    arguments = new ObjectMapper().readValue(
+                    arguments = objectMapper.readValue(
                             argumentsJson == null || argumentsJson.isBlank() ? "{}" : argumentsJson,
                             new TypeReference<Map<String, Object>>() {
                             });
@@ -797,7 +625,7 @@ public class LlmProviderRouter {
                     assistantMessage,
                     finishReason == null || finishReason.isBlank() ? "unknown" : finishReason,
                     promptTokens > 0 ? promptTokens : estimatedPromptTokens,
-                    completionTokens > 0 ? completionTokens : DEFAULT_REACT_MAX_COMPLETION_TOKENS
+                    completionTokens(completionTokens, assistantMessage)
             );
         }
     }

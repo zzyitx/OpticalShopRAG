@@ -42,11 +42,6 @@ public class MinioMigrationUtil {
     @Autowired
     private ElasticsearchClient esClient;
 
-    /**
-     * 迁移所有文件从旧路径到新路径
-     *
-     * @return 迁移报告
-     */
     public MigrationReport migrateAllFiles() {
         MigrationReport report = new MigrationReport();
 
@@ -76,9 +71,6 @@ public class MinioMigrationUtil {
         return report;
     }
 
-    /**
-     * 迁移单个文件
-     */
     private void migrateFile(FileUpload file, MigrationReport report) {
         String oldPath = "merged/" + file.getFileName();
         String newPath = "merged/" + file.getFileMd5();
@@ -86,14 +78,12 @@ public class MinioMigrationUtil {
         logger.info("处理文件: {} (MD5: {})", file.getFileName(), file.getFileMd5());
 
         try {
-            // 1. 检查旧路径是否存在
             if (!objectExists(oldPath)) {
                 logger.debug("  旧路径不存在，可能已迁移: {}", oldPath);
                 report.skipCount++;
                 return;
             }
 
-            // 2. 检查新路径是否已存在
             if (objectExists(newPath)) {
                 logger.warn("  新路径已存在，删除旧路径: {}", newPath);
                 minioClient.removeObject(
@@ -106,7 +96,6 @@ public class MinioMigrationUtil {
                 return;
             }
 
-            // 3. 复制文件到新路径
             logger.debug("  复制: {} -> {}", oldPath, newPath);
             minioClient.copyObject(
                 CopyObjectArgs.builder()
@@ -121,7 +110,6 @@ public class MinioMigrationUtil {
                     .build()
             );
 
-            // 4. 删除旧路径
             logger.debug("  删除旧路径: {}", oldPath);
             minioClient.removeObject(
                 RemoveObjectArgs.builder()
@@ -140,9 +128,6 @@ public class MinioMigrationUtil {
         }
     }
 
-    /**
-     * 检查对象是否存在
-     */
     private boolean objectExists(String objectPath) {
         try {
             minioClient.statObject(
@@ -216,9 +201,6 @@ public class MinioMigrationUtil {
         }
     }
 
-    /**
-     * 迁移报告
-     */
     public static class MigrationReport {
         public int successCount = 0;
         public int skipCount = 0;

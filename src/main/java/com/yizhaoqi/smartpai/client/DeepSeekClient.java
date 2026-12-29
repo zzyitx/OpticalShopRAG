@@ -24,16 +24,18 @@ import org.slf4j.LoggerFactory;
 import com.yizhaoqi.smartpai.config.AiProperties;
 import com.yizhaoqi.smartpai.service.ModelProviderConfigService;
 import com.yizhaoqi.smartpai.service.UsageQuotaService;
+import com.yizhaoqi.smartpai.service.RateLimitService;
+import reactor.core.scheduler.Schedulers;
 import reactor.core.Disposable;
 
 @Service
 public class DeepSeekClient {
 
     private final WebClient webClient;
-    private final String apiKey;
     private final String model;
     private final AiProperties aiProperties;
     private final UsageQuotaService usageQuotaService;
+    private final RateLimitService rateLimitService;
     private final ModelProviderConfigService modelProviderConfigService;
     private final ObjectMapper objectMapper;
     private static final Logger logger = LoggerFactory.getLogger(DeepSeekClient.class);
@@ -43,64 +45,21 @@ public class DeepSeekClient {
                          @Value("${deepseek.api.model}") String model,
                          AiProperties aiProperties,
                          UsageQuotaService usageQuotaService,
+                         RateLimitService rateLimitService,
                          ModelProviderConfigService modelProviderConfigService) {
         WebClient.Builder builder = WebClient.builder().baseUrl(apiUrl);
         
-        // 只有当 API key 不为空时才添加 Authorization header
         if (apiKey != null && !apiKey.trim().isEmpty()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey);
         }
         
         this.webClient = builder.build();
-        this.apiKey = apiKey;
         this.model = model;
         this.aiProperties = aiProperties;
         this.usageQuotaService = usageQuotaService;
+        this.rateLimitService = rateLimitService;
         this.modelProviderConfigService = modelProviderConfigService;
         this.objectMapper = new ObjectMapper();
-    }
-    
-    public void streamResponse(String requesterId,
-                             String userMessage,
-                             String context,
-                             List<Map<String, String>> history,
-                             Consumer<String> onChunk,
-                             Consumer<Throwable> onError) {
-        
-        Map<String, Object> request = buildRequest(userMessage, context, history);
-        @SuppressWarnings("unchecked")
-        List<Map<String, String>> messages = (List<Map<String, String>>) request.get("messages");
-        int estimatedPromptTokens = usageQuotaService.estimateChatTokens(messages);
-        int maxCompletionTokens = aiProperties.getGeneration().getMaxTokens() != null
-                ? aiProperties.getGeneration().getMaxTokens()
-                : 2000;
-        UsageQuotaService.TokenReservation reservation = usageQuotaService.reserveLlmTokens(
-                requesterId, estimatedPromptTokens, maxCompletionTokens);
-        StreamUsageTracker usageTracker = new StreamUsageTracker(reservation, estimatedPromptTokens);
-        
-        try {
-            webClient.post()
-                    .uri("/chat/completions")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(request)
-                    .retrieve()
-                    .bodyToFlux(String.class)
-                    .subscribe(
-                        chunk -> processChunk(chunk, usageTracker, onChunk),
-                        error -> {
-                            settleUsage(usageTracker);
-                            onError.accept(error);
-                        },
-                        () -> settleUsage(usageTracker)
-                    );
-        } catch (Exception e) {
-            usageQuotaService.abortReservation(reservation);
-            throw e;
-        }
-    }
-
-    public String summarize(String requesterId, String topic, List<SearchResult> searchResults) {
-        return summarize(requesterId, topic, searchResults, null);
     }
 
     public String summarize(String requesterId,
@@ -123,7 +82,8 @@ public class DeepSeekClient {
         int maxCompletionTokens = aiProperties.getGeneration().getMaxTokens() != null
                 ? aiProperties.getGeneration().getMaxTokens()
                 : 1600;
-        UsageQuotaService.TokenReservation reservation = usageQuotaService.reserveLlmTokens(
+        // 内部摘要另发一次模型请求，按外层对话相同的个人、全网分钟和日预算预留。
+        UsageQuotaService.TokenReservationBundle reservation = rateLimitService.reserveLlmUsage(
                 requesterId, estimatedPromptTokens, maxCompletionTokens);
         StreamUsageTracker usageTracker = null;
 
@@ -151,7 +111,8 @@ public class DeepSeekClient {
                     summaryEndpoint.provider(), summaryEndpoint.model(), estimatedPromptTokens, summary.length());
             return summary;
         } catch (Exception e) {
-            if (usageTracker == null || !usageTracker.settled) {
+            // 仅当订阅尚未建立才整笔退回，不能重放或撤销已开始的分项结算。
+            if (usageTracker == null || !usageTracker.subscribed) {
                 usageQuotaService.abortReservation(reservation);
             }
             throw new RuntimeException("生成知识库摘要失败", e);
@@ -162,7 +123,7 @@ public class DeepSeekClient {
                                         Map<String, Object> request,
                                         StreamUsageTracker usageTracker,
                                         Consumer<String> onChunk) {
-        CompletableFuture<String> summaryFuture = new CompletableFuture<>();
+        CompletableFuture<Void> summaryFuture = new CompletableFuture<>();
         long startedAt = System.currentTimeMillis();
         AtomicBoolean firstChunkLogged = new AtomicBoolean(false);
         AtomicInteger chunkCount = new AtomicInteger(0);
@@ -187,46 +148,47 @@ public class DeepSeekClient {
                 .bodyValue(request)
                 .retrieve()
                 .bodyToFlux(String.class)
-                .subscribe(
-                        chunk -> processChunk(chunk, usageTracker, chunkConsumer),
-                        error -> {
-                            settleUsage(usageTracker);
-                            summaryFuture.completeExceptionally(error);
-                        },
-                        () -> {
-                            settleUsage(usageTracker);
-                            logger.info("generate_summary 内部摘要流结束: provider={}, model={}, elapsedMs={}, chunks={}, summaryChars={}",
-                                    summaryEndpoint.provider(),
-                                    summaryEndpoint.model(),
-                                    System.currentTimeMillis() - startedAt,
-                                    chunkCount.get(),
-                                    usageTracker.responseContent.length());
-                            summaryFuture.complete(usageTracker.responseContent.toString().trim());
-                        }
-                );
+                .publishOn(Schedulers.boundedElastic(), 1)
+                .subscribe(chunk -> processChunk(chunk, usageTracker, chunkConsumer),
+                        summaryFuture::completeExceptionally, () -> summaryFuture.complete(null));
+        usageTracker.subscribed = true;
+
+        // 订阅回调只通知等待方。只有调用线程能进入结算，超时或中断不会与网络回调重复扣费。
+        RuntimeException failure = null;
+        boolean interrupted = false;
+        try {
+            summaryFuture.get(90, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            failure = new RuntimeException("DeepSeek 摘要流式响应超时", e);
+        } catch (InterruptedException e) {
+            interrupted = true;
+            failure = new RuntimeException("DeepSeek 摘要流式响应被中断", e);
+        } catch (ExecutionException e) {
+            failure = e.getCause() instanceof RuntimeException cause ? cause
+                    : new RuntimeException("DeepSeek 摘要流式响应失败", e.getCause());
+        } finally {
+            subscription.dispose();
+        }
 
         try {
-            String summary = summaryFuture.get(90, TimeUnit.SECONDS);
-            if (summary == null || summary.isBlank()) {
+            String summary = settleUsage(usageTracker);
+            if (failure != null) {
+                throw failure;
+            }
+            if (summary.isBlank()) {
                 throw new IllegalStateException("DeepSeek 摘要流未返回有效内容");
             }
             return summary;
-        } catch (TimeoutException e) {
-            subscription.dispose();
-            settleUsage(usageTracker);
-            throw new RuntimeException("DeepSeek 摘要流式响应超时", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            subscription.dispose();
-            settleUsage(usageTracker);
-            throw new RuntimeException("DeepSeek 摘要流式响应被中断", e);
-        } catch (ExecutionException e) {
-            subscription.dispose();
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            if (cause instanceof RuntimeException runtimeException) {
-                throw runtimeException;
+        } catch (RuntimeException error) {
+            if (failure != null && failure != error) {
+                failure.addSuppressed(error);
+                throw failure;
             }
-            throw new RuntimeException("DeepSeek 摘要流式响应失败", cause);
+            throw error;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -244,33 +206,6 @@ public class DeepSeekClient {
             logger.warn("无法读取活动 LLM Provider，generate_summary 内部摘要回退到 deepseek.* 配置: {}", exception.getMessage());
             return new SummaryEndpoint(webClient, model, "deepseek");
         }
-    }
-    
-    private Map<String, Object> buildRequest(String userMessage, 
-                                           String context,
-                                           List<Map<String, String>> history) {
-        logger.info("构建请求，用户消息：{}，上下文长度：{}，历史消息数：{}", 
-                   userMessage, 
-                   context != null ? context.length() : 0, 
-                   history != null ? history.size() : 0);
-        
-        Map<String, Object> request = new java.util.HashMap<>();
-        request.put("model", model);
-        request.put("messages", buildMessages(userMessage, context, history));
-        request.put("stream", true);
-        request.put("stream_options", Map.of("include_usage", true));
-        // 生成参数
-        AiProperties.Generation gen = aiProperties.getGeneration();
-        if (gen.getTemperature() != null) {
-            request.put("temperature", gen.getTemperature());
-        }
-        if (gen.getTopP() != null) {
-            request.put("top_p", gen.getTopP());
-        }
-        if (gen.getMaxTokens() != null) {
-            request.put("max_tokens", gen.getMaxTokens());
-        }
-        return request;
     }
 
     private List<Map<String, String>> buildSummaryMessages(String topic, List<SearchResult> searchResults) {
@@ -308,38 +243,6 @@ public class DeepSeekClient {
         return context.toString();
     }
 
-    private String extractSummaryContent(String responseBody) throws Exception {
-        if (responseBody == null || responseBody.isBlank()) {
-            throw new IllegalStateException("DeepSeek 摘要响应为空");
-        }
-        JsonNode node = objectMapper.readTree(responseBody);
-        String summary = node.path("choices")
-                .path(0)
-                .path("message")
-                .path("content")
-                .asText("")
-                .trim();
-        if (summary.isEmpty()) {
-            throw new IllegalStateException("DeepSeek 摘要响应未包含 message.content");
-        }
-        return summary;
-    }
-
-    private void settleSummaryUsage(UsageQuotaService.TokenReservation reservation,
-                                    String responseBody,
-                                    int estimatedPromptTokens,
-                                    String summary) {
-        try {
-            JsonNode usageNode = objectMapper.readTree(responseBody).path("usage");
-            int promptTokens = usageNode.path("prompt_tokens").asInt(estimatedPromptTokens);
-            int completionTokens = usageNode.path("completion_tokens").asInt(usageQuotaService.estimateTextTokens(summary));
-            usageQuotaService.settleReservation(reservation, promptTokens + completionTokens);
-        } catch (Exception e) {
-            int actualTokens = estimatedPromptTokens + usageQuotaService.estimateTextTokens(summary);
-            usageQuotaService.settleReservation(reservation, actualTokens);
-        }
-    }
-
     private String limitText(String text, int maxChars) {
         if (text == null) {
             return "";
@@ -352,55 +255,7 @@ public class DeepSeekClient {
 
     private record SummaryEndpoint(WebClient webClient, String model, String provider) {
     }
-    
-    private List<Map<String, String>> buildMessages(String userMessage,
-                                                  String context,
-                                                  List<Map<String, String>> history) {
-        List<Map<String, String>> messages = new ArrayList<>();
 
-        AiProperties.Prompt promptCfg = aiProperties.getPrompt();
-
-        // 1. 构建统一的 system 指令（规则 + 参考信息）
-        StringBuilder sysBuilder = new StringBuilder();
-        String rules = promptCfg.getRules();
-        if (rules != null) {
-            sysBuilder.append(rules).append("\n\n");
-        }
-
-        String refStart = promptCfg.getRefStart() != null ? promptCfg.getRefStart() : "<<REF>>";
-        String refEnd = promptCfg.getRefEnd() != null ? promptCfg.getRefEnd() : "<<END>>";
-        sysBuilder.append(refStart).append("\n");
-
-        if (context != null && !context.isEmpty()) {
-            sysBuilder.append(context);
-        } else {
-            String noResult = promptCfg.getNoResultText() != null ? promptCfg.getNoResultText() : "（本轮无检索结果）";
-            sysBuilder.append(noResult).append("\n");
-        }
-
-        sysBuilder.append(refEnd);
-
-        String systemContent = sysBuilder.toString();
-        messages.add(Map.of(
-            "role", "system",
-            "content", systemContent
-        ));
-        logger.debug("添加了系统消息，长度: {}", systemContent.length());
-
-        // 2. 追加历史消息（若有）
-        if (history != null && !history.isEmpty()) {
-            messages.addAll(history);
-        }
-
-        // 3. 当前用户问题
-        messages.add(Map.of(
-            "role", "user",
-            "content", userMessage
-        ));
-
-        return messages;
-    }
-    
     private void processChunk(String rawChunk, StreamUsageTracker usageTracker, Consumer<String> onChunk) {
         try {
             for (String chunk : extractPayloads(rawChunk)) {
@@ -411,19 +266,24 @@ public class DeepSeekClient {
 
                 JsonNode node = objectMapper.readTree(chunk);
                 JsonNode usageNode = node.path("usage");
-                if (usageNode.isObject()) {
-                    usageTracker.promptTokens = usageNode.path("prompt_tokens").asInt(usageTracker.promptTokens);
-                    usageTracker.completionTokens = usageNode.path("completion_tokens").asInt(usageTracker.completionTokens);
-                }
-
                 String content = node.path("choices")
                         .path(0)
                         .path("delta")
                         .path("content")
                         .asText("");
 
-                if (!content.isEmpty()) {
+                // 取消可能与最后一帧交错，正文和用量以同一份快照结算。
+                synchronized (usageTracker) {
+                    if (usageTracker.closed) {
+                        return;
+                    }
+                    if (usageNode.isObject()) {
+                        usageTracker.promptTokens = usageNode.path("prompt_tokens").asInt(usageTracker.promptTokens);
+                        usageTracker.completionTokens = usageNode.path("completion_tokens").asInt(usageTracker.completionTokens);
+                    }
                     usageTracker.responseContent.append(content);
+                }
+                if (!content.isEmpty()) {
                     onChunk.accept(content);
                 }
             }
@@ -458,31 +318,30 @@ public class DeepSeekClient {
         return payloads;
     }
 
-    private void settleUsage(StreamUsageTracker usageTracker) {
-        if (usageTracker == null || usageTracker.settled) {
-            return;
+    private String settleUsage(StreamUsageTracker usageTracker) {
+        String content;
+        synchronized (usageTracker) {
+            usageTracker.closed = true;
+            content = usageTracker.responseContent.toString();
         }
-
-        usageTracker.settled = true;
         int actualPromptTokens = usageTracker.promptTokens > 0
-                ? usageTracker.promptTokens
-                : usageTracker.estimatedPromptTokens;
+                ? usageTracker.promptTokens : usageTracker.estimatedPromptTokens;
         int actualCompletionTokens = usageTracker.completionTokens > 0
-                ? usageTracker.completionTokens
-                : usageQuotaService.estimateTextTokens(usageTracker.responseContent.toString());
-
+                ? usageTracker.completionTokens : usageQuotaService.estimateTextTokens(content);
         usageQuotaService.settleReservation(usageTracker.reservation, actualPromptTokens + actualCompletionTokens);
+        return content.trim();
     }
 
     private static final class StreamUsageTracker {
-        private final UsageQuotaService.TokenReservation reservation;
+        private final UsageQuotaService.TokenReservationBundle reservation;
         private final int estimatedPromptTokens;
         private final StringBuilder responseContent = new StringBuilder();
-        private volatile int promptTokens;
-        private volatile int completionTokens;
-        private volatile boolean settled;
+        private int promptTokens;
+        private int completionTokens;
+        private boolean subscribed;
+        private boolean closed;
 
-        private StreamUsageTracker(UsageQuotaService.TokenReservation reservation, int estimatedPromptTokens) {
+        private StreamUsageTracker(UsageQuotaService.TokenReservationBundle reservation, int estimatedPromptTokens) {
             this.reservation = reservation;
             this.estimatedPromptTokens = estimatedPromptTokens;
         }

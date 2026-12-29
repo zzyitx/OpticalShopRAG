@@ -17,7 +17,6 @@ import java.time.LocalDateTime;
 
 /**
  * 用户每日对话次数记录
- * 用于记录用户每天的对话请求次数
  *
  * @author YiHui
  * @date 2026/3/18
