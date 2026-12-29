@@ -43,6 +43,7 @@
     "release": "sa release",
     "security:check": "node ./scripts/check-no-browser-secrets.mjs",
     "typecheck": "vue-tsc --noEmit --skipLibCheck",
+    "typecheck:incremental": "vue-tsc --noEmit --skipLibCheck --incremental --tsBuildInfoFile .cache/vue-tsc.tsbuildinfo",
     "update-pkg": "sa update-pkg"
   },
   "dependencies": {
