@@ -12,7 +12,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-@DataJpaTest
+// 与余额快照测试复用同一 JPA 上下文，每个测试的数据仍由事务回滚隔离。
+@DataJpaTest(showSql = false)
 @ActiveProfiles("test")
 class StoreInventoryLedgerRepositoryTest {
 
