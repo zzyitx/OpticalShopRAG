@@ -6,6 +6,8 @@
 
 后端从 `src/main/java/com/yizhaoqi/smartpai/` 进入，启动类为 `SmartPaiApplication`。
 
+在 PowerShell 中已知行号时，可一次读取多个源码片段，例如 `./scripts/Read-SourceLines.ps1 frontend/src/main.ts:1-15 frontend/src/main.ts:30-45`。支持 `.java`、`.ts`、`.vue` 和 `.mjs`，从第 1 行起算，包含首尾行，超出文件末尾时截断。只在本次调用中复用文件内容。
+
 | 任务 | 主要入口 |
 | --- | --- |
 | 对话与历史 | `handler/ChatWebSocketHandler`、`service/ChatHandler`、`service/ConversationService`、`frontend/src/views/chat*` |
