@@ -214,7 +214,7 @@ class FlywayBaselineCoverageTest {
             """);
 
     @Test
-    void productionEntitySetMustMatchTheBaselineAndExcludeTestFixtures()
+    void productionEntitySetMustMatchTheBaseline()
             throws IOException, URISyntaxException, ClassNotFoundException {
         Set<String> entityTables = new TreeSet<>();
         var mainClasses = java.nio.file.Path.of(
@@ -239,7 +239,6 @@ class FlywayBaselineCoverageTest {
 
         assertEquals(new TreeSet<>(EXPECTED_TABLES), entityTables,
                 "生产运行时只能管理 V1 覆盖的 29 张实体表，测试夹具不得进入主 classpath");
-        assertFalse(entityTables.contains("test_entity"), "test_entity 只能存在于测试作用域");
     }
 
     @Test
@@ -360,7 +359,6 @@ class FlywayBaselineCoverageTest {
 
         ParsedSchema schema = parseSchema(migration);
         assertEquals(new TreeSet<>(EXPECTED_TABLES), schema.tables(), "V1 表集合必须与当前生产实体完全一致");
-        assertFalse(schema.tables().contains("test_entity"), "V1 禁止创建仅供测试使用的 test_entity");
         assertEquals(EXPECTED_TABLES.size(), schema.createTableCount(), "V1 必须且只能创建当前 29 张实体表");
 
         assertEquals(EXPECTED_COLUMN_COUNT, schema.columnDefinitionCount(), "V1 列定义总数必须保持为 281");

@@ -11,6 +11,9 @@ import com.yizhaoqi.smartpai.repository.StoreProductRepository;
 import com.yizhaoqi.smartpai.repository.StoreSalesBillRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -175,20 +178,12 @@ class StoreQueryServiceTest {
         );
     }
 
-    @Test
-    void shouldRejectSalesBillQueryWithoutPhoneWhenNameIsOnlyFilter() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "张三")
+    void shouldRejectSalesBillQueryWithoutPhoneOrBillNo(String customerName) {
         CustomException exception = assertThrows(CustomException.class, () -> service.querySalesBills(
-                new StoreQueryService.SalesBillQuery(null, "张三", null, null, null, 10)
-        ));
-
-        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
-        assertEquals("STORE_QUERY_CUSTOMER_PHONE_REQUIRED", exception.getMessage());
-    }
-
-    @Test
-    void shouldRejectSalesBillQueryWithoutPhoneOrBillNo() {
-        CustomException exception = assertThrows(CustomException.class, () -> service.querySalesBills(
-                new StoreQueryService.SalesBillQuery(null, null, null, null, null, 10)
+                new StoreQueryService.SalesBillQuery(null, customerName, null, null, null, 10)
         ));
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());

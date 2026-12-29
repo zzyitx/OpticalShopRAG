@@ -13,6 +13,8 @@ export default defineConfig(configEnv => {
 
   return {
     base: viteEnv.VITE_BASE_URL,
+    // 异步加载的表格组件会在首轮浏览器测试中触发二次预构建，导致已打开的页面重载。
+    optimizeDeps: { include: ['vue-draggable-plus'] },
     resolve: {
       alias: {
         '~': fileURLToPath(new URL('./', import.meta.url)),

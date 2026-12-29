@@ -10,6 +10,8 @@ import com.yizhaoqi.smartpai.repository.UserRepository;
 import com.yizhaoqi.smartpai.utils.PasswordUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -192,8 +194,12 @@ class UserServiceTest {
         assertNull(saved.getUploadMaxSizeBytes());
     }
 
-    @Test
-    void testCreateOrganizationTagRejectsInvalidUploadLimit() {
+    @ParameterizedTest
+    @CsvSource({
+            "0, 上传大小上限必须大于 0 MB",
+            "60, 上传大小上限不能超过系统全局限制 50 MB"
+    })
+    void rejectsInvalidUploadLimit(long limitMb, String message) {
         User admin = new User();
         admin.setUsername("admin");
         admin.setRole(User.Role.ADMIN);
@@ -203,29 +209,12 @@ class UserServiceTest {
 
         CustomException exception = assertThrows(
                 CustomException.class,
-                () -> userService.createOrganizationTag("TEAM_A", "Team A", "desc", null, 0L, "admin")
+                () -> userService.createOrganizationTag("TEAM_A", "Team A", "desc", null, limitMb, "admin")
         );
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
-        assertEquals("上传大小上限必须大于 0 MB", exception.getMessage());
-    }
-
-    @Test
-    void testCreateOrganizationTagRejectsLimitOverGlobalMax() {
-        User admin = new User();
-        admin.setUsername("admin");
-        admin.setRole(User.Role.ADMIN);
-
-        when(userRepository.findByUsername("admin")).thenReturn(Optional.of(admin));
-        when(organizationTagRepository.existsByTagId("TEAM_A")).thenReturn(false);
-
-        CustomException exception = assertThrows(
-                CustomException.class,
-                () -> userService.createOrganizationTag("TEAM_A", "Team A", "desc", null, 60L, "admin")
-        );
-
-        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
-        assertEquals("上传大小上限不能超过系统全局限制 50 MB", exception.getMessage());
+        assertEquals(message, exception.getMessage());
+        verify(organizationTagRepository, never()).save(any());
     }
 
     @Test

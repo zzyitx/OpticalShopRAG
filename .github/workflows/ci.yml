@@ -28,11 +28,13 @@ jobs:
           MYSQL_DATABASE: safety_integration
         ports:
           - 3306:3306
+        # 临时实例的数据随作业销毁。等 TCP 可查询目标库，避免误认初始化阶段的本地 socket。
         options: >-
-          --health-cmd="mysqladmin ping -h localhost --silent"
-          --health-interval=5s
+          --tmpfs /var/lib/mysql:rw,size=768m
+          --health-cmd="mysql --protocol=TCP -h127.0.0.1 -uroot safety_integration -e 'SELECT 1'"
+          --health-interval=1s
           --health-timeout=5s
-          --health-retries=30
+          --health-retries=120
 
     steps:
       - name: Checkout repository
@@ -97,25 +99,30 @@ jobs:
         working-directory: frontend
         run: node --import tsx scripts/verify-ocr-proxy.mjs
 
-      # Vite's one-shot build generates the ignored auto-import/component typings
-      # required by a clean checkout before vue-tsc can run.
-      - name: Build frontend test bundle and generate typings
-        working-directory: frontend
-        run: pnpm build:test
-
-      - name: Type-check frontend
-        working-directory: frontend
-        run: pnpm typecheck
-
-      - name: Lint frontend
-        working-directory: frontend
-        run: pnpm exec eslint .
-
-      - name: Verify actual Nginx OCR boundaries
+      # Nginx 探针使用独立上游，可与 Vite 构建同时执行。两个进程的退出码都要检查。
+      - name: Build frontend test bundle and verify actual Nginx OCR boundaries
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y nginx
-          node scripts/verify-nginx-ocr.mjs
+          (cd frontend && pnpm build:test) &
+          build=$!
+          (sudo apt-get update && sudo apt-get install --no-install-recommends -y nginx && node scripts/verify-nginx-ocr.mjs) &
+          proxy=$!
+          status=0
+          wait "$build" || status=1
+          wait "$proxy" || status=1
+          exit "$status"
+
+      # 干净检出先由构建生成声明，再并行执行两个只读检查。
+      - name: Type-check and lint frontend
+        working-directory: frontend
+        run: |
+          pnpm typecheck &
+          types=$!
+          pnpm exec eslint . &
+          lint=$!
+          status=0
+          wait "$types" || status=1
+          wait "$lint" || status=1
+          exit "$status"
 
       - name: Check whitespace errors
         env:

@@ -26,16 +26,13 @@ class StoreSalesBillCsvServiceTest {
     }
 
     @Test
-    void shouldGenerateTemplateWithRequiredHeaders() {
+    void shouldImportRowsWithRequiredTemplateHeaders() {
         String template = service.generateTemplate();
 
         assertTrue(template.startsWith("customerName,customerPhone,purchaseDate"));
         assertTrue(template.contains("leftMyopiaDegree,leftAstigmatism,leftAxis"));
-    }
 
-    @Test
-    void shouldImportRowsThroughSalesBillService() {
-        String csv = service.generateTemplate()
+        String csv = template
                 + "Alice,13800000000,2026-06-08,-3.50,-0.75,180,-2.75,-0.50,170,62.00,FRAME-A123,LENS-B456,399.00,0.00,399.00,CASH,Lee,Wang,first bill\n"
                 + "Bob,13900000000,2026-06-08,-1.25,0,0,-1.00,0,0,63.00,FRAME-B123,LENS-C456,299.00,20.00,279.00,WECHAT,Lee,Wang,second bill\n";
 

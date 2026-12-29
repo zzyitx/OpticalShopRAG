@@ -14,7 +14,10 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -62,35 +65,16 @@ public class JwtUtilsRefreshTest {
     }
 
     @Test
-    void testGenerateAndValidateToken() {
+    void freshTokenCarriesUserClaimsAndDoesNotNeedRefresh() {
         String token = jwtUtils.generateToken("testuser");
-        assertNotNull(token);
 
         assertTrue(jwtUtils.validateToken(token));
-
-        String username = jwtUtils.extractUsernameFromToken(token);
-        assertEquals("testuser", username);
-    }
-
-    @Test
-    void testShouldRefreshToken() throws InterruptedException {
-        // 由于当前REFRESH_THRESHOLD是5分钟，而EXPIRATION_TIME是1小时
-        // 正常情况下新生成的token不会触发刷新
-        String token = jwtUtils.generateToken("testuser");
         assertFalse(jwtUtils.shouldRefreshToken(token));
-        
-        // 注意：在实际使用中，当token剩余时间少于5分钟时才会返回true
-        // 这里无法模拟等待55分钟，所以这个测试主要验证方法不会抛异常
-    }
-
-    @Test
-    void testCanRefreshExpiredToken() {
-        // 这个方法测试过期token是否能在宽限期内刷新
-        // 由于我们无法轻易创建一个刚好过期的token，这里主要测试方法逻辑
-        String token = jwtUtils.generateToken("testuser");
-        
-        // 有效的token不应该被认为是"可刷新的过期token"
         assertFalse(jwtUtils.canRefreshExpiredToken(token));
+        assertEquals("testuser", jwtUtils.extractUsernameFromToken(token));
+        assertEquals("USER", jwtUtils.extractRoleFromToken(token));
+        assertEquals("org1,org2", jwtUtils.extractOrgTagsFromToken(token));
+        assertEquals("org1", jwtUtils.extractPrimaryOrgFromToken(token));
     }
 
     @Test
@@ -106,15 +90,13 @@ public class JwtUtilsRefreshTest {
         String username = jwtUtils.extractUsernameFromToken(refreshedToken);
         assertEquals("testuser", username);
 
-        // 原始token和刷新后的token应该不同（因为时间戳不同）
-        // 注意：由于时间戳精确度的原因，在快速执行时可能会相同，这里添加延迟
-        try {
-            Thread.sleep(1000); // 等待1秒确保时间戳不同
-            String secondRefreshedToken = jwtUtils.refreshToken(originalToken);
-            assertNotEquals(originalToken, secondRefreshedToken);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        // 续签按会话 ID 轮换，同一秒签发也必须淘汰旧会话。
+        String oldId = jwtUtils.extractTokenIdFromToken(originalToken);
+        String newId = jwtUtils.extractTokenIdFromToken(refreshedToken);
+        assertNotNull(oldId);
+        assertNotNull(newId);
+        assertNotEquals(oldId, newId);
+        verify(tokenCacheService).blacklistToken(eq(oldId), anyLong());
     }
 
     @Test
@@ -123,22 +105,5 @@ public class JwtUtilsRefreshTest {
         String invalidToken = "invalid.token.here";
         String refreshedToken = jwtUtils.refreshToken(invalidToken);
         assertNull(refreshedToken);
-    }
-
-    @Test
-    void testExtractClaimsFromValidToken() {
-        String token = jwtUtils.generateToken("testuser");
-        
-        String username = jwtUtils.extractUsernameFromToken(token);
-        assertEquals("testuser", username);
-        
-        String role = jwtUtils.extractRoleFromToken(token);
-        assertEquals("USER", role);
-        
-        String orgTags = jwtUtils.extractOrgTagsFromToken(token);
-        assertEquals("org1,org2", orgTags);
-        
-        String primaryOrg = jwtUtils.extractPrimaryOrgFromToken(token);
-        assertEquals("org1", primaryOrg);
     }
 }

@@ -3,6 +3,7 @@ package com.yizhaoqi.smartpai.service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,102 +47,35 @@ class ParseServiceUnitTest {
         ReflectionTestUtils.setField(parseService, "serverContextPath", "");
     }
 
-    @Test
-    void testSplitLongSentence_BasicFunctionality() throws Exception {
-        String sentence = "这是一个测试句子，用来验证分词效果。";
-        int chunkSize = 15;
-
-        Method method = ParseService.class.getDeclaredMethod("splitLongSentence", String.class, int.class);
-        method.setAccessible(true);
-        
-        @SuppressWarnings("unchecked")
-        List<String> result = (List<String>) method.invoke(parseService, sentence, chunkSize);
-
-        assertNotNull(result);
-        assertFalse(result.isEmpty());
-        
-        String reconstructed = String.join("", result);
-        assertEquals(sentence, reconstructed);
-        
+    @ParameterizedTest
+    @CsvSource({
+            "'', 100",
+            "测, 10",
+            "短文本测试, 100",
+            "测试极小分块, 3",
+            "这是一个Chinese and English混合的text文本，用来测试mixed language处理能力。, 25",
+            "这是用来测试分块大小限制的句子，包含标点符号和数字123。, 5",
+            "这是用来测试分块大小限制的句子，包含标点符号和数字123。, 10",
+            "这是用来测试分块大小限制的句子，包含标点符号和数字123。, 20",
+            "这是用来测试分块大小限制的句子，包含标点符号和数字123。, 50"
+    })
+    void splitPreservesTextWithinChunkLimit(String text, int limit) {
+        assertSplit(text, limit);
     }
 
     @Test
-    void testSplitLongSentence_EdgeCases() throws Exception {
-        Method method = ParseService.class.getDeclaredMethod("splitLongSentence", String.class, int.class);
-        method.setAccessible(true);
-
-        @SuppressWarnings("unchecked")
-        List<String> singleCharResult = (List<String>) method.invoke(parseService, "测", 10);
-        assertEquals(1, singleCharResult.size());
-        assertEquals("测", singleCharResult.get(0));
-
-        StringBuilder longText = new StringBuilder();
-        for (int i = 0; i < 20; i++) {
-            longText.append("这是第").append(i).append("段文本。");
-        }
-        
-        @SuppressWarnings("unchecked")
-        List<String> longResult = (List<String>) method.invoke(parseService, longText.toString(), 30);
-        assertTrue(longResult.size() > 1);
-        
-        String reconstructed = String.join("", longResult);
-        assertEquals(longText.toString(), reconstructed);
-
+    void longSentenceKeepsEveryCharacter() {
+        assertSplit("这是一个用于分块的长句子，包含各种中文字符和标点符号。".repeat(100), 100);
     }
 
-    @Test
-    void testSplitLongSentence_ChunkSizeValidation() throws Exception {
-        String sentence = "这是用来测试分块大小限制的句子，包含标点符号和数字123。";
-        
-        Method method = ParseService.class.getDeclaredMethod("splitLongSentence", String.class, int.class);
-        method.setAccessible(true);
-
-        int[] chunkSizes = {5, 10, 20, 50};
-        
-        for (int chunkSize : chunkSizes) {
-            @SuppressWarnings("unchecked")
-            List<String> result = (List<String>) method.invoke(parseService, sentence, chunkSize);
-            
-            // 验证每个分块（除了最后一个）都不超过限制
-            for (int i = 0; i < result.size() - 1; i++) {
-                assertTrue(result.get(i).length() <= chunkSize, 
-                    "分块大小 " + chunkSize + " 时，分块 " + i + " 长度超限: " + result.get(i).length());
-            }
-            
-            String reconstructed = String.join("", result);
-            assertEquals(sentence, reconstructed, "分块大小 " + chunkSize + " 时拼接结果不匹配");
-            
+    private void assertSplit(String text, int limit) {
+        List<String> chunks = ReflectionTestUtils.invokeMethod(parseService, "splitLongSentence", text, limit);
+        assertNotNull(chunks);
+        assertEquals(text, String.join("", chunks));
+        assertTrue(chunks.stream().allMatch(chunk -> !chunk.isEmpty() && chunk.length() <= limit), chunks::toString);
+        if (text.length() <= limit) {
+            assertEquals(text.isEmpty() ? List.of() : List.of(text), chunks);
         }
-    }
-
-    @Test
-    void testSplitLongSentence_Performance() throws Exception {
-        StringBuilder largeText = new StringBuilder();
-        for (int i = 0; i < 100; i++) {
-            largeText.append("这是一个用于性能测试的长句子，包含各种中文字符和标点符号。");
-        }
-        
-        String sentence = largeText.toString();
-        int chunkSize = 100;
-        
-        Method method = ParseService.class.getDeclaredMethod("splitLongSentence", String.class, int.class);
-        method.setAccessible(true);
-
-        long startTime = System.currentTimeMillis();
-        
-        @SuppressWarnings("unchecked")
-        List<String> result = (List<String>) method.invoke(parseService, sentence, chunkSize);
-        
-        long endTime = System.currentTimeMillis();
-        long duration = endTime - startTime;
-
-        assertNotNull(result);
-        assertTrue(result.size() > 1);
-        
-        String reconstructed = String.join("", result);
-        assertEquals(sentence, reconstructed);
-
-        assertTrue(duration < 5000, "处理时间过长: " + duration + "ms");
     }
 
     @Test
@@ -435,35 +369,6 @@ class ParseServiceUnitTest {
         assertTrue(normalized.contains("那必须有"));
         assertFalse(normalized.contains("No. 1 / 37"));
         assertFalse(normalized.contains("\n\n\n"));
-    }
-
-    @Test
-    void previewNormalizeLiteParseText_PageOneSample() throws Exception {
-        String text = """
-                哥，  目 前 靠 着 星球 面 渣 逆 十       项    目
-                二                                             十
-                                             rag            球友分
-                享     面经侥幸                   络
-                优质     oc     了 深圳 招 银 网             和 合肥 科大讯 飞
-                java， 但 是十月   还 想 冲 一 冲 大  厂 ，请    问有 机 会   吗 ，其
-                实 上 面 两家 都 是 我 线 下     的   ， 我 个    人也       自己
-                    面oc                                      感觉
-                                                  大中厂在     月 国庆
-                线 下 发 挥 会好 一  些 ，想 问问 历年       10
-                后 还 会 陆续 开展 线 下 双 选 会 的 情况     吗    ，谢 谢 二 哥
-
-                                           14:26
-
-                                               有
-                                               有
-
-                                               No. 1 / 37
-                """;
-
-        System.out.println("=== LiteParse OCR 第1页清洗前 ===");
-        System.out.println(text);
-        System.out.println("=== LiteParse OCR 第1页清洗后 ===");
-        System.out.println(normalizeLiteParseText(text));
     }
 
     @SuppressWarnings("unchecked")
