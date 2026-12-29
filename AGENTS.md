@@ -142,6 +142,8 @@ If a chat response contains reference mappings, preserve them through persistenc
 
 ## Preferred Commands
 
+准备推送后立即开 PR 时，可用 `codex/pr/<主题>` 分支。该前缀只在 PR 创建、重新打开或更新时触发 CI，单独推送不会触发。需要在开 PR 前取得分支检查结果时，请用其他前缀。
+
 ### Backend
 
 Compile only:
