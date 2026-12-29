@@ -28,6 +28,13 @@ When a new agent thread starts in this repo, check these in order:
 
 Do not assume generic Spring Boot conventions before checking the actual local setup.
 
+## 多个 Agent 并行工作
+
+- 按上述顺序核对。当前上下文已有同一版本的完整指引时，无需再把全文输出到会话。配置只回报任务相关的非敏感项，端口和运行状态按需重新实测。
+- 按文件明确写入范围。需要同时写入 `target/`、生成的类型声明或检查缓存时，使用独立工作树。只读审查可共享同一份代码。
+- 每个 Agent 先验证负责的部分。汇总改动后由一人执行适用的全量检查，记录对应版本、命令、退出码和跳过项。代码或配置变化后，重新验证受影响的结果。
+- 搜索先限定目录和符号。长日志留在本地，先返回失败摘要与定位信息，再按需展开上下文。
+
 ## Local Runtime Rules
 
 ### Backend
