@@ -52,6 +52,12 @@ try {
     '/api/v1/internal/ocr/',
     '/api/v1/internal/ocr/aliyun/health',
     '/api;edge=1/v1/internal/ocr/liteparse',
+    '/api/v1;probe=value/internal/ocr/liteparse',
+    '/api/v1/internal;probe/ocr/liteparse',
+    '/api/v1/internal/ocr;probe=value/liteparse',
+    '/api/v1;a=1/internal;b=2/ocr;c=3/liteparse',
+    '/api/v1/internal;a=1;b=2/ocr/liteparse',
+    '/api/v1%3Bprobe%3Dvalue/internal/ocr/liteparse',
     '/api/v1;probe=x/internal;probe/ocr;mode=x/liteparse',
     '/api/v1/internal%3bprobe/ocr%3Bmode%3Dfast/liteparse',
     '/api/v1/internal/%6fcr/aliyun/health',
@@ -69,7 +75,17 @@ try {
     assert.equal(await probe(uri), 404, `OCR path was not blocked: ${uri}`);
     assert.equal(forwarded.length, before, `OCR path reached upstream: ${uri}`);
   }
-  assert.equal(await probe('/api/v1/internal/ocr-tools/health'), 200);
+  // 同名片段不能误伤正常接口，且上游必须收到完整的请求路径。
+  for (const uri of [
+    '/api/v1/users/login',
+    '/api/v1/internal-tools/ocr/liteparse',
+    '/api/v1/internal/ocr-tools/health',
+    '/api/v1/internal/ocr-tools/liteparse',
+    '/api/v1/internal;probe=1/other/liteparse'
+  ]) {
+    assert.equal(await probe(uri), 200, uri);
+    assert.equal(forwarded.at(-1), uri);
+  }
   assert.equal(await probe('/proxy-ws/chat/test-session', true), 101);
   assert.ok(forwarded.includes('/chat/test-session'));
   console.log(`NGINX_OCR=PASS blocked=${blocked.length} normal_api=PASS websocket=101`);
