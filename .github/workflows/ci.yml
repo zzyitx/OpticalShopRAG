@@ -2,6 +2,11 @@ name: CI
 
 on:
   push:
+    # 仅供计划立即开 PR 的分支使用。普通分支与标签继续执行推送检查。
+    branches-ignore:
+      - 'codex/pr/**'
+    tags:
+      - '**'
   pull_request:
 
 permissions:
