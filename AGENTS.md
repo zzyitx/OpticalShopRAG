@@ -51,6 +51,8 @@ mvn -q -DskipTests compile
 ```
 
 - Only attempt a manual restart if the user explicitly asks for it or if runtime evidence proves hot reload is not active.
+- 等待本机 HTTP 就绪时，用 `node scripts/wait-local-http.mjs backend` 检查 8081 上的 `/test.html`，或用 `frontend` 检查 9527 上的首页，避免固定休眠。
+- 可用 `--port` 和 `--timeout-ms` 调整端口和默认 30 秒的上限。仅验证静态页可用，仍需核实热更新和业务响应。
 
 ### Frontend
 
