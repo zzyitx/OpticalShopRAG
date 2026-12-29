@@ -33,5 +33,6 @@ package-lock.json
 yarn.lock
 
 .VSCodeCounter
+/.cache/eslint
 components.d.ts
 auto-imports.d.ts
