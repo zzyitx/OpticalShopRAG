@@ -16,6 +16,7 @@
 
 ## 运行与验证
 
+- 本机服务可能未启动时，用 `node scripts/check-local-ports.mjs` 并发检查 9527、8081，或指定最多 8 个端口，如 `node scripts/check-local-ports.mjs 3306 6379 9200 9092 9000`。每个端口的 IPv4、IPv6 回环任一连通即通过，单次限时 300 毫秒。全部通过返回 0，有端口未连通返回 1，参数错误返回 2。仍需核对监听进程、HTTP 响应和浏览器行为。
 - 后端使用 Java 17 和 Maven。根目录执行 `mvn -q "-Dtest=UserServiceTest" test` 可验证单个测试类，按改动范围补充全量检查。构建配置见 `pom.xml`，测试配置见 `src/test/resources/`。
 - 前端在 `frontend` 下操作。按 `package.json` 选择 Node.js 和 pnpm，运行 `pnpm install --frozen-lockfile`。新工作树缺少自动导入和组件类型声明时，先用 `pnpm build:test` 生成。已有开发服务时按 `AGENTS.md` 验证。
 - 需要自建中间件时先核对 `docs/docker-compose.yaml`，避免与已有实例争用端口。完整检查顺序和隔离 MySQL 参数见 `.github/workflows/ci.yml`。
