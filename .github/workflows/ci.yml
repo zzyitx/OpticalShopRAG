@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quality-gates:
+  backend:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -37,8 +37,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -46,6 +44,22 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+
+      - name: Test backend
+        env:
+          JWT_SECRET_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          MODEL_CONFIG_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+        # 显式连接隔离 MySQL，防止迁移及库存并发测试在 CI 中被条件跳过。
+        run: mvn -q -Dsafety.mysql.url=jdbc:mysql://127.0.0.1:3306/safety_integration test
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -97,13 +111,6 @@ jobs:
         working-directory: frontend
         run: pnpm exec eslint .
 
-      - name: Test backend
-        env:
-          JWT_SECRET_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
-          MODEL_CONFIG_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
-        # 显式连接隔离 MySQL，防止迁移及库存并发测试在 CI 中被条件跳过。
-        run: mvn -q -Dsafety.mysql.url=jdbc:mysql://127.0.0.1:3306/safety_integration test
-
       - name: Verify actual Nginx OCR boundaries
         run: |
           sudo apt-get update
@@ -123,3 +130,18 @@ jobs:
             fi
           fi
           git diff --check "$base" HEAD
+
+  # 保留已有的必需检查名。某个任务失败、取消或跳过时，汇总检查仍须明确拒绝通过。
+  quality-gates:
+    needs: [backend, frontend]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require both jobs to succeed
+        env:
+          BACKEND: ${{ needs.backend.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+        run: |
+          echo "backend=$BACKEND frontend=$FRONTEND"
+          [[ "$BACKEND" == success && "$FRONTEND" == success ]]
