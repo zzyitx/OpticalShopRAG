@@ -38,6 +38,7 @@
     "dev:prod": "vite --mode prod",
     "gen-route": "sa gen-route",
     "lint": "eslint . --fix",
+    "lint:cached": "eslint . --cache --cache-strategy content --cache-location .cache/eslint",
     "prepare": "simple-git-hooks",
     "preview": "vite preview",
     "release": "sa release",
