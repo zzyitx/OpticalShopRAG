@@ -608,13 +608,8 @@ public class DocumentService {
                     PDF_SINGLE_PAGE_CACHE_TTL_MINUTES,
                     TimeUnit.MINUTES
             );
-            String storedValue = stringRedisTemplate.opsForValue().get(cacheKey);
-            Long ttlSeconds = stringRedisTemplate.getExpire(cacheKey, TimeUnit.SECONDS);
-            logger.info("写入 PDF 单页预览缓存完成: cacheKey={}, encodedLength={}, storedLength={}, ttlSeconds={}",
-                    cacheKey,
-                    encodedPreview.length(),
-                    storedValue != null ? storedValue.length() : 0,
-                    ttlSeconds);
+            logger.debug("写入 PDF 单页预览缓存完成: cacheKey={}, encodedLength={}, ttlMinutes={}",
+                    cacheKey, encodedPreview.length(), PDF_SINGLE_PAGE_CACHE_TTL_MINUTES);
         } catch (Exception e) {
             logger.warn("写入 PDF 单页预览缓存失败: cacheKey={}, error={}", cacheKey, e.getMessage());
         }
