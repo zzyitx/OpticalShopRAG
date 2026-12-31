@@ -16,7 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -64,19 +64,30 @@ public class InviteCodeService {
             throw new CustomException("Invite code expiry must be in the future", HttpStatus.BAD_REQUEST);
         }
 
+        Set<String> generatedCodes = new LinkedHashSet<>();
+        if (normalizedCount > 1) {
+            // 批内按生成顺序去重，通常只需一次查重。并发写入冲突仍由唯一约束触发整批回滚。
+            while (generatedCodes.size() < normalizedCount) {
+                generatedCodes.add(generateCode(16));
+            }
+            if (inviteCodeRepository.existsByCodeIn(generatedCodes)) {
+                // 数据库排序规则可能忽略重音等差异，命中后须由数据库逐码确认占用项。
+                generatedCodes.removeIf(code -> inviteCodeRepository.findByCode(code).isPresent());
+            }
+        }
+        // 单个邀请码和批量补号沿用逐码查重，补号追加在已通过的候选码之后。
+        while (generatedCodes.size() < normalizedCount) {
+            generatedCodes.add(resolveInviteCode(requestedCode, normalizedCount, generatedCodes));
+        }
+
         List<InviteCode> inviteCodes = new ArrayList<>(normalizedCount);
-        Set<String> generatedCodes = new HashSet<>();
-
-        for (int i = 0; i < normalizedCount; i++) {
+        for (String code : generatedCodes) {
             InviteCode inviteCode = new InviteCode();
-            String code = resolveInviteCode(requestedCode, normalizedCount, generatedCodes);
-
             inviteCode.setCode(code);
             inviteCode.setMaxUses(normalizedMaxUses);
             inviteCode.setExpiresAt(normalizedExpiresAt);
             inviteCode.setCreatedBy(creator);
             inviteCodes.add(inviteCode);
-            generatedCodes.add(code);
         }
 
         return inviteCodeRepository.saveAll(inviteCodes);
