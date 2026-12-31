@@ -35,9 +35,26 @@ PaiSmart 从 `V1__baseline_schema.sql` 开始由 Flyway 管理 MySQL 结构版�
 
 ## 全新数据库
 
-目标 schema 为空时，Flyway 会直接执行 `V1__baseline_schema.sql`，创建 29 张业务表，再写入 `flyway_schema_history`。应用随后由 Hibernate `ddl-auto=validate` 校验实体映射；任何缺表、缺列或类型不兼容都必须阻止启动。
+目标 schema 为空时，Flyway 依次执行 V1 至 V3 并记录到 `flyway_schema_history`。V1 创建 29 张业务表，V2 增加库存流水幂等约束，V3 为文档向量增加联合索引。应用随后由 Hibernate `ddl-auto=validate` 校验实体映射，任何缺表、缺列或类型不兼容都必须阻止启动。
 
-全新环境不得先用 Hibernate `update` 造表再补 Flyway 历史，否则无法证明 V1 可以独立重建当前结构。
+全新环境不得先用 Hibernate `update` 造表再补 Flyway 历史，否则无法证明迁移链可以独立重建当前结构。
+
+## 从 V2 升级到 V3
+
+`V3__document_vectors_file_user_chunk_index.sql` 仅新增普通非唯一索引，支持按文件和用户计数、按分块序号读取原文。同一用户的重复分块、不同用户上传同一文件产生的分块均保留。从 V2 升到 V3 时只执行 V3，保持原有版本和校验和。
+
+迁移前后都要在已确认的目标库核对索引。
+
+```sql
+SELECT index_name, seq_in_index, column_name, sub_part, non_unique, index_type, is_visible
+FROM information_schema.statistics
+WHERE table_schema = DATABASE() AND table_name = 'document_vectors'
+ORDER BY index_name, seq_in_index;
+```
+
+V2 的 `document_vectors` 只有主键索引。若已有同名索引或其他索引以相同三列开头，先暂停升级并核实结构差异，避免同名冲突或重复维护索引。升级后应见 `idx_document_vectors_file_user_chunk` 按 `file_md5`、`user_id`、`chunk_id` 排列，三列均为 `sub_part IS NULL`、`non_unique=1`，索引类型为可见的 `BTREE`。
+
+建索引要扫描存量记录并占用临时空间和持久磁盘，长事务可能延长元数据锁等待。上线前在接近实际数据量的副本上测量耗时、磁盘余量和新增分块的写入开销，安排低峰窗口。上线后复核索引、查询计划和写入延迟。
 
 ## 生产备份与回滚边界
 
@@ -48,7 +65,7 @@ Flyway 迁移按前向版本执行，本项目不把自动 `undo` 当作生产�
 - 迁移失败时先停止新版本应用，再按数据库平台流程恢复快照或执行经审核的补偿迁移；
 - 数据恢复会覆盖备份时间点之后的写入，业务负责人必须接受该数据边界。
 
-禁止在故障现场临时修改已经发布的迁移文件。若迁移已在任何共享环境执行，后续修正必须新增更高版本的 `V2__...sql`、`V3__...sql` 等前向迁移；修改旧文件会造成 checksum 不一致并破坏审计链。
+禁止在故障现场临时修改已经发布的迁移文件。若迁移已在任何共享环境执行，后续修正必须新增更高版本的前向迁移。修改旧文件会造成 checksum 不一致并破坏审计链。
 
 ## 验证 SQL
 
@@ -74,7 +91,7 @@ FROM flyway_schema_history
 ORDER BY installed_rank;
 ```
 
-全新数据库的预期结果是 29 张业务表加 `flyway_schema_history`，成功的版本记录为 `1` 和 `2`。已有非空数据库在显式接管后，版本 `1` 类型显示为 `BASELINE`，随后执行 V2；这只说明版本接管完成，仍需保留结构比对证据。V2 添加可空 `source_item_id` 及来源/明细唯一键，历史多条 NULL 流水仍可共存。
+全新数据库的预期结果是 29 张业务表加 `flyway_schema_history`，成功的版本记录为 `1`、`2`、`3`。已有非空数据库在显式接管后，版本 `1` 类型显示为 `BASELINE`，随后执行 V2 和 V3。仍需保留结构比对证据。V2 添加可空 `source_item_id` 及来源/明细唯一键，历史多条 NULL 流水仍可共存。
 
 ## 自动化验证
 

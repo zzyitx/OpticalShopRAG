@@ -73,7 +73,7 @@ class SafetyMySqlIntegrationTest {
     void migrateAndValidateProductionEntities() throws Exception {
         schemaUrl = createSchema();
         var migrated = flyway(schemaUrl, false).migrate();
-        assertEquals(2, migrated.migrationsExecuted, "空库必须实际执行 V1 和 V2");
+        assertEquals(3, migrated.migrationsExecuted, "空库必须实际执行 V1 至 V3");
         // 只装配生产实体、真实仓库及库存服务，不扫描测试实体或启动外部消息/对象存储服务。
         context = new SpringApplicationBuilder(DatabaseConfiguration.class)
                 .web(WebApplicationType.NONE)
@@ -105,13 +105,13 @@ class SafetyMySqlIntegrationTest {
     }
 
     @Test
-    void emptySchemaRunsBothMigrationsAndValidatesAllProductionEntities() {
+    void emptySchemaRunsAllMigrationsAndValidatesAllProductionEntities() {
         assertEquals(29, context.getBean(EntityManagerFactory.class).getMetamodel().getEntities().size());
         assertEquals(29, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
                 WHERE table_schema=DATABASE() AND table_name <> 'flyway_schema_history'
                 """, Integer.class));
-        assertEquals(List.of("1", "2"), jdbc.queryForList(
+        assertEquals(List.of("1", "2", "3"), jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank", String.class));
         assertEquals(0, flyway(schemaUrl, false).migrate().migrationsExecuted, "重启不能重放迁移");
         assertTrue(flyway(schemaUrl, false).validateWithResult().validationSuccessful);
@@ -126,12 +126,53 @@ class SafetyMySqlIntegrationTest {
         legacy.execute("DROP TABLE flyway_schema_history");
         assertThrows(org.flywaydb.core.api.FlywayException.class, () -> flyway(url, false).migrate(),
                 "未审核的非空库必须拒绝自动接管");
-        assertEquals(1, flyway(url, true).migrate().migrationsExecuted);
-        assertEquals(List.of("BASELINE", "SQL"), legacy.queryForList(
-                "SELECT type FROM flyway_schema_history ORDER BY installed_rank", String.class));
+        assertEquals(2, flyway(url, true).migrate().migrationsExecuted);
+        assertEquals(List.of("1 BASELINE", "2 SQL", "3 SQL"), legacy.queryForList(
+                "SELECT CONCAT(version, ' ', type) FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank",
+                String.class));
         assertEquals(1, legacy.queryForObject(
                 "SELECT COUNT(*) FROM store_inventory_ledger WHERE source_item_id IS NULL", Integer.class));
         assertEquals(0, flyway(url, false).migrate().migrationsExecuted);
+    }
+
+    @Test
+    void v3IndexesDocumentChunksWithoutChangingExistingRowsOrHistory() throws Exception {
+        String url = createSchema();
+        Flyway.configure().dataSource(url, user, password).target("2").load().migrate();
+        JdbcTemplate vectors = jdbc(url);
+        // 历史数据允许同一用户重复分块，也允许多个用户分别上传同一文件。
+        vectors.update("""
+                INSERT INTO document_vectors (file_md5, user_id, chunk_id, text_content, is_public)
+                VALUES ('shared', 'alice', 2, 'second', 0), ('shared', 'alice', 1, 'first', 0),
+                       ('shared', 'alice', 1, 'duplicate', 0), ('shared', 'bob', 1, 'other user', 1)
+                """);
+        String rows = "SELECT * FROM document_vectors ORDER BY vector_id";
+        String history = "SELECT * FROM flyway_schema_history WHERE version IN ('1', '2') ORDER BY installed_rank";
+        var before = vectors.queryForList(rows);
+        var previousMigrations = vectors.queryForList(history);
+
+        Flyway v3 = Flyway.configure().dataSource(url, user, password).target("3").load();
+        assertEquals(1, v3.migrate().migrationsExecuted);
+        assertEquals(List.of("file_md5", "user_id", "chunk_id"), vectors.query("""
+                SELECT column_name, non_unique, sub_part, is_visible, index_type
+                FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='document_vectors'
+                  AND index_name='idx_document_vectors_file_user_chunk'
+                ORDER BY seq_in_index
+                """, (rs, row) -> {
+            assertEquals(1, rs.getInt("non_unique"));
+            assertNull(rs.getObject("sub_part"), "索引必须覆盖完整列");
+            assertEquals("YES", rs.getString("is_visible"));
+            assertEquals("BTREE", rs.getString("index_type"));
+            return rs.getString("column_name");
+        }));
+        assertEquals(before, vectors.queryForList(rows));
+        assertEquals(previousMigrations, vectors.queryForList(history));
+        assertEquals(List.of(1, 1, 2), vectors.queryForList("""
+                SELECT chunk_id FROM document_vectors
+                WHERE file_md5='shared' AND user_id='alice' ORDER BY chunk_id
+                """, Integer.class));
+        assertEquals(0, v3.migrate().migrationsExecuted, "V3 重启不能重建索引");
     }
 
     @Test
