@@ -24,5 +24,7 @@ public interface InviteCodeRepository extends JpaRepository<InviteCode, Long> {
     @Query("select i from InviteCode i where i.id = :id")
     Optional<InviteCode> findByIdForUpdate(@Param("id") Long id);
 
-    Page<InviteCode> findByEnabled(Boolean enabled, Pageable pageable);
+    Page<InviteCodeItem> findAllBy(Pageable pageable);
+
+    Page<InviteCodeItem> findByEnabled(Boolean enabled, Pageable pageable);
 }
