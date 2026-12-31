@@ -7,6 +7,7 @@ import com.yizhaoqi.smartpai.model.OrganizationTag;
 import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import com.yizhaoqi.smartpai.repository.OrganizationTagRepository;
+import com.yizhaoqi.smartpai.repository.OrganizationTagRepository.TagDetails;
 import com.yizhaoqi.smartpai.repository.UserRepository;
 import com.yizhaoqi.smartpai.utils.PasswordUtil;
 import org.slf4j.Logger;
@@ -363,17 +364,28 @@ public class UserService {
         List<String> orgTags = OrgTagCacheService.directTags(user);
         String primaryOrg = user.getPrimaryOrg();
         
+        Map<String, TagDetails> detailsById = new HashMap<>();
+        if (!orgTags.isEmpty()) {
+            for (TagDetails tag : organizationTagRepository.findDetailsByTagIdIn(orgTags)) {
+                // 单个 ID 的命中结果可直接归给输入值，避免大小写不同时再次查询。
+                detailsById.put(orgTags.size() == 1 ? orgTags.get(0) : tag.tagId(), tag);
+            }
+        }
+
         List<Map<String, Object>> orgTagDetails = new ArrayList<>();
         for (String tagId : orgTags) {
-            OrganizationTag tag = organizationTagRepository.findByTagId(tagId)
-                    .orElse(null);
+            TagDetails tag = detailsById.get(tagId);
+            // 数据库可能忽略大小写或重音。多个输入可命中同一行，按原 ID 补查以保留每个绑定的详情。
+            if (tag == null && !detailsById.isEmpty()) {
+                tag = organizationTagRepository.findDetailsByTagId(tagId).orElse(null);
+            }
             if (tag != null) {
                 Map<String, Object> tagInfo = new HashMap<>();
-                tagInfo.put("tagId", tag.getTagId());
-                tagInfo.put("name", tag.getName());
-                tagInfo.put("description", tag.getDescription());
-                tagInfo.put("uploadMaxSizeBytes", tag.getUploadMaxSizeBytes());
-                tagInfo.put("uploadMaxSizeMb", toUploadMaxSizeMb(tag.getUploadMaxSizeBytes()));
+                tagInfo.put("tagId", tag.tagId());
+                tagInfo.put("name", tag.name());
+                tagInfo.put("description", tag.description());
+                tagInfo.put("uploadMaxSizeBytes", tag.uploadMaxSizeBytes());
+                tagInfo.put("uploadMaxSizeMb", toUploadMaxSizeMb(tag.uploadMaxSizeBytes()));
                 orgTagDetails.add(tagInfo);
             }
         }
