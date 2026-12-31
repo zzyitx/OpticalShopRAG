@@ -147,16 +147,13 @@ function stopGenerationStatusMonitor() {
 
 function startGenerationStatusMonitor() {
   stopGenerationStatusMonitor();
-  const startedAt = Date.now();
+  const assistant = latestMessage.value;
+  const isCurrentAnswer = () => assistant === latestMessage.value && isSending.value;
+  let inFlight = false;
   lastStreamContentLength = 0;
-  lastStreamContentChangedAt = startedAt;
-  generationStatusTimer = window.setInterval(async () => {
-    const assistant = latestMessage.value;
-    if (!assistant || assistant.role !== 'assistant') {
-      stopGenerationStatusMonitor();
-      return;
-    }
-    if (!['pending', 'loading'].includes(assistant.status || '')) {
+  lastStreamContentChangedAt = Date.now();
+  const timer = window.setInterval(async () => {
+    if (!isCurrentAnswer()) {
       stopGenerationStatusMonitor();
       return;
     }
@@ -176,9 +173,25 @@ function startGenerationStatusMonitor() {
       return;
     }
 
-    if (!assistant.generationId) return;
-    const snapshot = await chatStore.fetchGenerationSnapshot(assistant.generationId);
-    if (assistant !== latestMessage.value || !snapshot || snapshot.status === 'STREAMING') {
+    // 慢请求只阻止本轮重复轮询，超时检查和重连补查仍独立执行。
+    const generationId = assistant.generationId;
+    if (!generationId || inFlight) return;
+    let snapshot: Api.Chat.GenerationSnapshot | null;
+    inFlight = true;
+    try {
+      snapshot = await chatStore.fetchGenerationSnapshot(generationId);
+    } finally {
+      inFlight = false;
+    }
+
+    // 等待期间可能已卸载、切换会话，或由 WebSocket 结束了这条回答。
+    if (
+      generationStatusTimer !== timer ||
+      !isCurrentAnswer() ||
+      assistant.generationId !== generationId ||
+      snapshot?.generationId !== generationId ||
+      snapshot.status === 'STREAMING'
+    ) {
       return;
     }
     chatStore.upsertGenerationSnapshot(snapshot);
@@ -191,6 +204,7 @@ function startGenerationStatusMonitor() {
       stopGenerationStatusMonitor();
     }
   }, 2000);
+  generationStatusTimer = timer;
 }
 
 function updateExecutingToolStatus(assistant: Api.Chat.Message, status: Api.Chat.AgentToolEvent['status']) {
