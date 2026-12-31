@@ -301,14 +301,7 @@ public class DocumentController {
             
             List<FileUpload> files = documentService.getUserUploadedFiles(userId);
 
-            // 添加详细日志：追踪每个文件的MD5
             LogUtils.logBusiness("GET_USER_UPLOADED_FILES", userId, "开始处理文件列表，总数: %d", files.size());
-            for (int i = 0; i < files.size(); i++) {
-                FileUpload file = files.get(i);
-                LogUtils.logBusiness("GET_USER_UPLOADED_FILES", userId,
-                    "文件[%d]: fileName=%s, fileMd5=%s, totalSize=%d",
-                    i, file.getFileName(), file.getFileMd5(), file.getTotalSize());
-            }
 
             List<Map<String, Object>> fileData = convertFilesToResponse(files);
             
