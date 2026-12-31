@@ -89,8 +89,7 @@ class UploadControllerTest {
         when(fileTypeValidationService.validateFileType("test.pdf"))
                 .thenReturn(new FileTypeValidationService.FileTypeValidationResult(true, "ok", "PDF文档", "pdf"));
         when(userService.isAdminUser("1")).thenReturn(true);
-        when(uploadService.getUploadedChunks("md5", "1")).thenReturn(List.of(0));
-        when(uploadService.getTotalChunks("md5", "1")).thenReturn(1);
+        when(uploadService.getUploadProgress("md5", "1")).thenReturn(new UploadService.UploadProgress(List.of(0), 1));
 
         var response = uploadController.uploadChunk(
                 "md5",
