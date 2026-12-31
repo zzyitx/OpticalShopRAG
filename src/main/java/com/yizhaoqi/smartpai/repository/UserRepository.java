@@ -20,6 +20,15 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Query("select u.id from User u where u.id in :ids and u.role = :role")
     List<Long> findIdsByIdInAndRole(Collection<Long> ids, User.Role role);
 
+    // 任何已分配关系（含停用角色）都阻止默认授权，不能只排除已有默认角色的用户。
+    @Query("""
+            select u.id from User u
+            where u.role = :role
+              and not exists (select 1 from UserBusinessRole r where r.userId = u.id)
+            order by u.id
+            """)
+    List<Long> findIdsWithoutBusinessRole(User.Role role);
+
     // 用量看板只需用户标识和展示名，按 ID 固定每日榜单的同分顺序。
     List<UserName> findAllByOrderByIdAsc();
 

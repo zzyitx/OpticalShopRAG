@@ -7,6 +7,7 @@ import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.BusinessRole;
 import com.yizhaoqi.smartpai.model.FileUpload;
 import com.yizhaoqi.smartpai.model.OrganizationTag;
+import com.yizhaoqi.smartpai.model.RolePermission;
 import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.model.UserBusinessRole;
 import com.yizhaoqi.smartpai.repository.BusinessRoleRepository;
@@ -17,6 +18,8 @@ import com.yizhaoqi.smartpai.repository.UserBusinessRoleRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -32,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-@DataJpaTest(showSql = false)
+@DataJpaTest(showSql = false, properties = "spring.jpa.properties.hibernate.generate_statistics=true")
 @ActiveProfiles("test")
 @Import({PermissionAdminController.class, PermissionService.class, UserService.class, PermissionCatalogInitializer.class, InviteCodeService.class})
 class AuthorizationIntegrityTest {
@@ -106,12 +109,87 @@ class AuthorizationIntegrityTest {
     @Test
     void initializationLeavesExplicitCustomRolesAlone() {
         User member = createUser(User.Role.USER);
-        UserBusinessRole assignment = new UserBusinessRole();
-        assignment.setUserId(member.getId());
-        assignment.setRoleId(createRole());
-        assignments.saveAndFlush(assignment);
+        Long roleId = createRole();
+        assign(member, roleId);
         initializer.run();
-        assertThat(assignments.findRoleIdsByUserId(member.getId())).containsExactly(assignment.getRoleId());
+        assertThat(assignments.findRoleIdsByUserId(member.getId())).containsExactly(roleId);
+    }
+
+    @Test
+    void initializationOnlyBackfillsUnassignedMembersAndRestoresMissingDefaultPermissions() {
+        initializer.run();
+        Long defaultId = roles.findByCode(PermissionCatalogInitializer.DEFAULT_RAG_ROLE).orElseThrow().getId();
+        rolePermissions.delete(rolePermissions.findByRoleId(defaultId).get(0));
+        User admin = createUser("admin", User.Role.ADMIN);
+        User member = createUser("new", User.Role.USER);
+        User restricted = createUser("restricted", User.Role.USER);
+        Long inactiveId = createRole();
+        roles.findById(inactiveId).orElseThrow().setActive(false);
+        assign(restricted, inactiveId);
+
+        initializer.run();
+        initializer.run();
+
+        assertThat(assignments.findRoleIdsByUserId(admin.getId())).isEmpty();
+        assertThat(assignments.findRoleIdsByUserId(member.getId())).containsExactly(defaultId);
+        assertThat(assignments.findRoleIdsByUserId(restricted.getId())).containsExactly(inactiveId);
+        assertThat(rolePermissions.findByRoleId(defaultId)).extracting(RolePermission::getPermissionCode)
+                .containsExactlyInAnyOrder("rag.chat.use", "rag.knowledge-base.view", "rag.knowledge-base.upload");
+    }
+
+    @Test
+    void alreadyAssignedUsersDoNotIncreaseStartupQueriesOrLoadUserEntities() {
+        initializer.run();
+        Statistics stats = entityManager.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        long empty = countInitializationStatements(stats);
+        Long roleId = createRole();
+        for (int i = 0; i < 32; i++) {
+            assign(createUser("assigned-" + i, User.Role.USER), roleId);
+        }
+
+        assertThat(countInitializationStatements(stats)).isEqualTo(empty);
+        assertThat(stats.getEntityStatistics(User.class.getName()).getLoadCount()).isZero();
+    }
+
+    @Test
+    void backfillUsesBatchesAndPreservesExistingRoleSettings() {
+        initializer.run();
+        Statistics stats = entityManager.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        long empty = countInitializationStatements(stats);
+        BusinessRole existing = roles.findByCode(PermissionCatalogInitializer.DEFAULT_RAG_ROLE).orElseThrow();
+        existing.setName("保留名称");
+        existing.setActive(false);
+        existing.setSystemRole(false);
+        for (int i = 0; i < 257; i++) {
+            createUser("unassigned-" + i, User.Role.USER);
+        }
+
+        assertThat(countInitializationStatements(stats)).isLessThanOrEqualTo(empty + 3);
+        assertThat(stats.getEntityStatistics(User.class.getName()).getLoadCount()).isZero();
+        assertThat(assignments.count()).isEqualTo(257);
+        BusinessRole role = roles.findByCode(PermissionCatalogInitializer.DEFAULT_RAG_ROLE).orElseThrow();
+        assertThat(role.getId()).isEqualTo(existing.getId());
+        assertThat(role.getName()).isEqualTo("保留名称");
+        assertThat(role.isActive()).isFalse();
+        assertThat(role.isSystemRole()).isFalse();
+    }
+
+    @Test
+    void backfillRechecksAssignmentsAndAccountTypeWhenWritingStaleCandidates() {
+        initializer.run();
+        Long defaultId = roles.findByCode(PermissionCatalogInitializer.DEFAULT_RAG_ROLE).orElseThrow().getId();
+        User member = createUser("member", User.Role.USER);
+        User promoted = createUser("promoted", User.Role.USER);
+        List<Long> candidates = users.findIdsWithoutBusinessRole(User.Role.USER);
+        assertThat(candidates).containsExactlyInAnyOrder(member.getId(), promoted.getId());
+
+        Long roleId = createRole();
+        assign(member, roleId);
+        promoted.setRole(User.Role.ADMIN);
+        assignments.assignIfUnassigned(candidates, User.Role.USER, defaultId);
+
+        assertThat(assignments.findRoleIdsByUserId(member.getId())).containsExactly(roleId);
+        assertThat(assignments.findRoleIdsByUserId(promoted.getId())).isEmpty();
     }
 
     @Test
@@ -136,6 +214,22 @@ class AuthorizationIntegrityTest {
         assertThat(edited.getUsedCount()).isZero();
     }
 
+    private long countInitializationStatements(Statistics stats) {
+        entityManager.flush();
+        entityManager.clear();
+        stats.clear();
+        initializer.run();
+        entityManager.flush();
+        return stats.getPrepareStatementCount();
+    }
+
+    private void assign(User member, Long roleId) {
+        UserBusinessRole assignment = new UserBusinessRole();
+        assignment.setUserId(member.getId());
+        assignment.setRoleId(roleId);
+        assignments.saveAndFlush(assignment);
+    }
+
     private Long createRole() {
         BusinessRole role = new BusinessRole();
         role.setCode("custom");
@@ -152,8 +246,12 @@ class AuthorizationIntegrityTest {
     }
 
     private User createUser(User.Role role) {
+        return createUser("member", role);
+    }
+
+    private User createUser(String username, User.Role role) {
         User user = new User();
-        user.setUsername("member");
+        user.setUsername(username);
         user.setPassword("unused");
         user.setRole(role);
         return users.saveAndFlush(user);
