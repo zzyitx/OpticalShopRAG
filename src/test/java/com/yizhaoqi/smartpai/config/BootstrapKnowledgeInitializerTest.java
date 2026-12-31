@@ -1,5 +1,7 @@
 package com.yizhaoqi.smartpai.config;
 
+import com.yizhaoqi.smartpai.client.EmbeddingClient;
+import com.yizhaoqi.smartpai.model.DocumentVector;
 import com.yizhaoqi.smartpai.model.FileUpload;
 import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.DocumentVectorRepository;
@@ -14,6 +16,9 @@ import io.minio.PutObjectArgs;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -28,12 +33,18 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -47,6 +58,12 @@ class BootstrapKnowledgeInitializerTest {
 
     @Mock
     private VectorizationService vectorizationService;
+
+    @Mock
+    private EmbeddingClient embeddings;
+
+    @InjectMocks
+    private VectorizationService realVectorization;
 
     @Mock
     private ElasticsearchService elasticsearchService;
@@ -149,6 +166,8 @@ class BootstrapKnowledgeInitializerTest {
         verify(minioClient).putObject(any(PutObjectArgs.class));
         verify(parseService).parseAndSave(anyString(), any(), anyString(), anyString(), anyBoolean());
         verify(vectorizationService).vectorize(fileMd5, "1", "default", true, "system-bootstrap");
+        verifyNoMoreInteractions(vectorizationService);
+        verifyNoInteractions(documentVectorRepository);
 
         ArgumentCaptor<FileUpload> captor = ArgumentCaptor.forClass(FileUpload.class);
         verify(fileUploadRepository).save(captor.capture());
@@ -159,6 +178,101 @@ class BootstrapKnowledgeInitializerTest {
         assertEquals("1", savedFile.getUserId());
         assertEquals("default", savedFile.getOrgTag());
         assertTrue(savedFile.isPublic());
+        assertEquals("COMPLETED", savedFile.getVectorizationStatus());
+        assertEquals("历史数据未统计实际 Tokens，可按需重试以回写实际向量化结果",
+                savedFile.getVectorizationErrorMessage());
+        assertNull(savedFile.getActualEmbeddingTokens());
+        assertNull(savedFile.getActualChunkCount());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            ",0,,COMPLETED,",
+            ",,0,COMPLETED,",
+            ",,,COMPLETED,历史数据未统计实际 Tokens，可按需重试以回写实际向量化结果",
+            "PROCESSING,0,,PROCESSING,旧信息"
+    })
+    void importRespectsExistingStatusAndNeverChangesUsage(String status, Long actualTokens, Integer actualChunks,
+            String expectedStatus, String expectedMessage) throws Exception {
+        Path pdf = createPdfLikeFile("paismart.pdf", "import");
+        String digest = md5For(pdf);
+        configureInitializer(pdf);
+        mockAdminUser(1L, "admin");
+        FileUpload existing = new FileUpload();
+        existing.setVectorizationStatus(status);
+        existing.setVectorizationErrorMessage("旧信息");
+        existing.setActualEmbeddingTokens(actualTokens);
+        existing.setActualChunkCount(actualChunks);
+        existing.setEstimatedEmbeddingTokens(8L);
+        existing.setEstimatedChunkCount(1);
+        when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(digest, "1"))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(existing));
+
+        initializer.run();
+
+        verify(vectorizationService).vectorize(digest, "1", "default", true, "system-bootstrap");
+        verifyNoMoreInteractions(vectorizationService);
+        verifyNoInteractions(documentVectorRepository);
+        verify(fileUploadRepository).save(existing);
+        assertEquals(expectedStatus, existing.getVectorizationStatus());
+        assertEquals(expectedMessage, existing.getVectorizationErrorMessage());
+        assertEquals(actualTokens, existing.getActualEmbeddingTokens());
+        assertEquals(actualChunks, existing.getActualChunkCount());
+        assertEquals(8L, existing.getEstimatedEmbeddingTokens());
+        assertEquals(1, existing.getEstimatedChunkCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void realVectorizationRequiresChunksAndDoesNotRequeryAfterSuccess(boolean hasChunks) throws Exception {
+        Path pdf = createPdfLikeFile("paismart.pdf", "real vectorization");
+        String digest = md5For(pdf);
+        configureInitializer(pdf);
+        mockAdminUser(1L, "admin");
+        ReflectionTestUtils.setField(initializer, "vectorizationService", realVectorization);
+        DocumentVector chunk = new DocumentVector();
+        chunk.setChunkId(0);
+        chunk.setTextContent("test");
+        when(documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc(digest, "1"))
+                .thenReturn(hasChunks ? List.of(chunk) : List.of());
+        if (hasChunks) {
+            when(embeddings.embedWithUsage(List.of("test"), "system-bootstrap", EmbeddingClient.UsageType.UPLOAD))
+                    .thenReturn(new EmbeddingClient.EmbeddingUsageResult(List.of(new float[]{1}), 1, "test"));
+
+            initializer.run();
+
+            verify(embeddings).embedWithUsage(List.of("test"), "system-bootstrap", EmbeddingClient.UsageType.UPLOAD);
+            verifyNoMoreInteractions(embeddings);
+            ArgumentCaptor<FileUpload> saved = ArgumentCaptor.forClass(FileUpload.class);
+            verify(fileUploadRepository).save(saved.capture());
+            assertEquals("COMPLETED", saved.getValue().getVectorizationStatus());
+            assertNull(saved.getValue().getActualEmbeddingTokens());
+            assertNull(saved.getValue().getActualChunkCount());
+        } else {
+            var failure = assertThrows(RuntimeException.class, initializer::run);
+            assertTrue(failure.getMessage().contains("文档没有可向量化的文本切片"));
+            verifyNoInteractions(embeddings, elasticsearchService);
+            verify(fileUploadRepository, never()).save(any(FileUpload.class));
+        }
+        verify(documentVectorRepository).findByFileMd5AndUserIdOrderByChunkIdAsc(digest, "1");
+        verifyNoMoreInteractions(documentVectorRepository);
+        // 保留原有导入前清理，只有失败时才会再次清理。
+        verify(documentService, times(hasChunks ? 1 : 2)).cleanupBootstrapDocument(digest, "1");
+    }
+
+    @Test
+    void failedVectorizationDoesNotSaveAnUploadOrInferSuccessFromParsedChunks() throws Exception {
+        Path pdf = createPdfLikeFile("paismart.pdf", "failed");
+        String digest = md5For(pdf);
+        configureInitializer(pdf);
+        mockAdminUser(1L, "admin");
+        doThrow(new IllegalStateException("向量化失败")).when(vectorizationService)
+                .vectorize(digest, "1", "default", true, "system-bootstrap");
+
+        assertThrows(IllegalStateException.class, initializer::run);
+
+        verify(fileUploadRepository, never()).save(any(FileUpload.class));
+        verify(documentVectorRepository, never()).countByFileMd5AndUserId(anyString(), anyString());
     }
 
     @Test

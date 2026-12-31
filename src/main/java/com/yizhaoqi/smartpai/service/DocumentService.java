@@ -55,8 +55,6 @@ public class DocumentService {
     private static final String PDF_SINGLE_PAGE_CACHE_PREFIX = "preview:pdf:single-page:";
     private static final long PDF_SINGLE_PAGE_CACHE_TTL_MINUTES = 30;
     private static final long PDF_SINGLE_PAGE_CACHE_TTL_MILLIS = TimeUnit.MINUTES.toMillis(PDF_SINGLE_PAGE_CACHE_TTL_MINUTES);
-    private static final String LEGACY_COMPLETED_WITHOUT_USAGE_MESSAGE = "历史数据未统计实际 Tokens，可按需重试以回写实际向量化结果";
-    private static final String LEGACY_FAILED_MESSAGE = "历史向量化结果缺失，可点击重试向量化重新处理";
     private static final Map<String, InMemoryPdfPreviewCache> PDF_SINGLE_PAGE_LOCAL_CACHE = new ConcurrentHashMap<>();
 
     @Autowired
@@ -275,8 +273,6 @@ public class DocumentService {
         logger.info("获取用户可访问文件列表: userId={}", userId);
         
         try {
-            backfillLegacyVectorizationStatuses();
-
             User user = resolveUser(userId);
             String userDbId = String.valueOf(user.getId());
             
@@ -308,7 +304,6 @@ public class DocumentService {
         logger.info("获取用户上传的文件列表: userId={}", userId);
         
         try {
-            backfillLegacyVectorizationStatuses();
             List<FileUpload> files = fileUploadRepository.findByUserId(userId);
             files = deduplicateFileUploads(files);
             logger.info("成功获取用户上传的文件列表: userId={}, fileCount={}", userId, files.size());
@@ -407,48 +402,6 @@ public class DocumentService {
         return left.compareTo(right);
     }
 
-    private void backfillLegacyVectorizationStatuses() {
-        backfillLegacyVectorizationStatuses(fileUploadRepository.findAllByVectorizationStatusIsNull());
-    }
-
-    private void backfillLegacyVectorizationStatuses(List<FileUpload> files) {
-        if (files == null || files.isEmpty()) {
-            return;
-        }
-
-        for (FileUpload file : files) {
-            if (file == null || file.getVectorizationStatus() != null) {
-                continue;
-            }
-
-            boolean changed = false;
-            if (file.getStatus() != FileUpload.STATUS_COMPLETED) {
-                continue;
-            }
-
-            if (file.getActualEmbeddingTokens() != null || file.getActualChunkCount() != null) {
-                file.setVectorizationStatus(FileUpload.VECTORIZATION_STATUS_COMPLETED);
-                file.setVectorizationErrorMessage(null);
-                changed = true;
-            } else {
-                long vectorCount = documentVectorRepository.countByFileMd5AndUserId(file.getFileMd5(), file.getUserId());
-                if (vectorCount > 0) {
-                    file.setVectorizationStatus(FileUpload.VECTORIZATION_STATUS_COMPLETED);
-                    file.setVectorizationErrorMessage(LEGACY_COMPLETED_WITHOUT_USAGE_MESSAGE);
-                    changed = true;
-                } else if (file.getEstimatedEmbeddingTokens() != null || file.getEstimatedChunkCount() != null) {
-                    file.setVectorizationStatus(FileUpload.VECTORIZATION_STATUS_FAILED);
-                    file.setVectorizationErrorMessage(LEGACY_FAILED_MESSAGE);
-                    changed = true;
-                }
-            }
-
-            if (changed) {
-                fileUploadRepository.save(file);
-            }
-        }
-    }
-    
     // 调用方已经按权限选定上传记录，禁止再按摘要切换到别人的文件名。
     public String generateDownloadUrl(FileUpload file) {
         try {

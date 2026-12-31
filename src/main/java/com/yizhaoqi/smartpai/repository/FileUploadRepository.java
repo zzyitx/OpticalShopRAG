@@ -28,8 +28,6 @@ public interface FileUploadRepository extends JpaRepository<FileUpload, Long> {
 
     boolean existsByFileNameAndFileMd5Not(String fileName, String fileMd5);
 
-    List<FileUpload> findAllByVectorizationStatusIsNull();
-
     Optional<FileUpload> findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(String fileMd5, String userId);
 
     Optional<FileUpload> findFirstByFileMd5AndIsPublicTrueOrderByCreatedAtDesc(String fileMd5);
