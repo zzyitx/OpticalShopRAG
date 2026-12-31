@@ -135,9 +135,12 @@ public class InviteCodeService {
         }
 
         String normalizedCode = normalizeCode(code);
-        InviteCode existingInviteCode = inviteCodeRepository.findByCode(normalizedCode).orElse(null);
-        if (existingInviteCode != null && !existingInviteCode.getId().equals(id)) {
-            throw new CustomException("Invite code already exists", HttpStatus.BAD_REQUEST);
+        // 已锁定当前记录，只有码值与库中原值完全一致时才能跳过查重。
+        if (!normalizedCode.equals(inviteCode.getCode())) {
+            InviteCode existingInviteCode = inviteCodeRepository.findByCode(normalizedCode).orElse(null);
+            if (existingInviteCode != null && !existingInviteCode.getId().equals(id)) {
+                throw new CustomException("Invite code already exists", HttpStatus.BAD_REQUEST);
+            }
         }
 
         int normalizedMaxUses = maxUses == null || maxUses <= 0 ? 1 : maxUses;
