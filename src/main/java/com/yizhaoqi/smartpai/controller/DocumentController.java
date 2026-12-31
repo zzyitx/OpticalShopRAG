@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.*;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,6 +33,7 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/v1/documents")
 @PreAuthorize("@permissionAuthorization.has(authentication, 'rag.knowledge-base.view')")
 public class DocumentController {
+    private static final int TAG_NAME_BATCH_SIZE = 500;
 
     @Autowired
     private DocumentService documentService;
@@ -246,8 +248,9 @@ public class DocumentController {
             LogUtils.logBusiness("GET_ACCESSIBLE_FILES", userId, "接收到获取可访问文件请求: orgTags=%s", orgTags);
             
             List<FileUpload> files = documentService.getAccessibleFiles(userId, orgTags);
-            List<Map<String, Object>> fileData = convertFilesToResponse(files);
-            Object data = (page != null || size != null) ? paginateList(fileData, page, size) : fileData;
+            // 保留服务层授权、去重后的顺序和总数，仅为实际返回的文件查询组织名。
+            Object data = (page != null || size != null)
+                    ? paginateFiles(files, page, size) : convertFilesToResponse(files);
             
             LogUtils.logUserOperation(userId, "GET_ACCESSIBLE_FILES", "file_list", "SUCCESS");
             LogUtils.logBusiness("GET_ACCESSIBLE_FILES", userId, "成功获取可访问文件: fileCount=%d", files.size());
@@ -268,13 +271,14 @@ public class DocumentController {
         }
     }
 
-    private Map<String, Object> paginateList(List<Map<String, Object>> records, Integer page, Integer size) {
+    private Map<String, Object> paginateFiles(List<FileUpload> files, Integer page, Integer size) {
         int pageNumber = page == null || page < 1 ? 1 : page;
         int pageSize = size == null || size < 1 ? 10 : size;
-        int total = records.size();
-        int fromIndex = Math.min((pageNumber - 1) * pageSize, total);
-        int toIndex = Math.min(fromIndex + pageSize, total);
-        List<Map<String, Object>> pageData = records.subList(fromIndex, toIndex);
+        int total = files.size();
+        long offset = (long) (pageNumber - 1) * pageSize;
+        int fromIndex = (int) Math.min(offset, total);
+        int toIndex = (int) Math.min(offset + pageSize, total);
+        List<Map<String, Object>> pageData = convertFilesToResponse(files.subList(fromIndex, toIndex));
 
         Map<String, Object> result = new HashMap<>();
         result.put("data", pageData);
@@ -332,6 +336,7 @@ public class DocumentController {
     }
 
     private List<Map<String, Object>> convertFilesToResponse(List<FileUpload> files) {
+        Map<String, String> orgTagNames = loadOrgTagNames(files);
         return files.stream().map(file -> {
             Map<String, Object> dto = new HashMap<>();
             dto.put("id", file.getId());
@@ -351,9 +356,35 @@ public class DocumentController {
             dto.put("actualChunkCount", file.getActualChunkCount());
             dto.put("vectorizationStatus", file.getVectorizationStatus());
             dto.put("vectorizationErrorMessage", file.getVectorizationErrorMessage());
-            dto.put("orgTagName", getOrgTagName(file.getOrgTag()));
+            dto.put("orgTagName", orgTagNames.get(file.getOrgTag()));
             return dto;
         }).collect(Collectors.toList());
+    }
+
+    private Map<String, String> loadOrgTagNames(List<FileUpload> files) {
+        Map<String, String> names = new LinkedHashMap<>();
+        for (FileUpload file : files) {
+            String tagId = file.getOrgTag();
+            if (tagId != null && !tagId.isEmpty()) {
+                names.put(tagId, null);
+            }
+        }
+
+        // 未分页请求也按不同标签分批，限制单次 IN 查询的参数数量。
+        List<String> ids = List.copyOf(names.keySet());
+        for (int start = 0; start < ids.size(); start += TAG_NAME_BATCH_SIZE) {
+            int end = Math.min(start + TAG_NAME_BATCH_SIZE, ids.size());
+            try {
+                for (var tag : organizationTagRepository.findNamesByTagIdIn(ids.subList(start, end))) {
+                    names.replace(tag.getTagId(), tag.getName());
+                }
+            } catch (RuntimeException e) {
+                LogUtils.logBusinessError("GET_ORG_TAG_NAME", "system", "批量查询组织标签名称失败，改用单条查询", e);
+            }
+        }
+        // MySQL 可能忽略大小写和重音。未精确命中的原始标签（含批查失败）各按旧规则查询一次。
+        names.replaceAll((id, name) -> name == null ? getOrgTagName(id) : name);
+        return names;
     }
     
     /**
