@@ -37,6 +37,10 @@ class ChatKnowledgeCitationTest {
         verify(state).updateReferenceMappings(eq("generation"), argThat(refs ->
                 refs.size() == 3 && "A.pdf".equals(refs.get("1").get("fileName"))
                 && Integer.valueOf(1).equals(refs.get("3").get("pageNumber"))));
+
+        clearInvocations(state);
+        assertNull(chat.getReferenceDetail("generation", 4));
+        verifyNoInteractions(state);
     }
 
     private static String search(ChatHandler chat, String query) {

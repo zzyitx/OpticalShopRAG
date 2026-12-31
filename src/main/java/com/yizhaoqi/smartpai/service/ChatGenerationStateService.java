@@ -93,6 +93,14 @@ public class ChatGenerationStateService {
         return Optional.of(toSnapshot(meta, content, references));
     }
 
+    Optional<Map<String, Map<String, Object>>> getReferenceMappings(String generationId) {
+        // 仅查询引用时跳过正文，仍以元数据为准，避免返回已过期任务残留的引用。
+        if (readMeta(generationId) == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(readReferenceMappings(generationId));
+    }
+
     public Optional<GenerationSnapshot> getGenerationForUser(String generationId, String userId) {
         return getGeneration(generationId).filter(snapshot -> snapshot.userId().equals(userId));
     }

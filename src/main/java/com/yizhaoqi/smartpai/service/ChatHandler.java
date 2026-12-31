@@ -745,8 +745,7 @@ public class ChatHandler {
 
         Map<Integer, ReferenceInfo> referenceMapping = generationReferenceMappings.get(generationId);
         if (referenceMapping == null) {
-            referenceMapping = chatGenerationStateService.getGeneration(generationId)
-                    .map(ChatGenerationStateService.GenerationSnapshot::referenceMappings)
+            referenceMapping = chatGenerationStateService.getReferenceMappings(generationId)
                     .filter(mappings -> !mappings.isEmpty())
                     .map(this::toReferenceInfoMap)
                     .orElse(null);
