@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
 test.use({
-  baseURL: 'http://127.0.0.1:9527',
+  baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL || 'http://127.0.0.1:9527',
   channel: process.env.PLAYWRIGHT_CHANNEL,
   viewport: { width: 1640, height: 920 }
 });
@@ -142,15 +142,101 @@ test('管理员翻页后预览、下载、重试、删除指向所选上传人',
   await deleteFile(page, shared.fileName, shared.userId);
 });
 
-async function submitUpload(page: Page) {
+async function openUploadDialog(page: Page) {
   await page.getByRole('button', { name: /^新\s*增$/ }).click();
   const modal = page.locator('.n-dialog');
+  await expect(modal).toBeVisible();
+  return modal;
+}
+
+async function submitUpload(page: Page) {
+  const modal = await openUploadDialog(page);
   await expect(modal.getByText('门店甲', { exact: true })).toBeVisible();
   await modal
     .locator('input[type="file"]')
     .setInputFiles({ name: mine.fileName, mimeType: 'text/plain', buffer: Buffer.from('abc') });
   await modal.getByRole('button', { name: /^保\s*存$/ }).click();
 }
+
+test('上传弹窗每次打开只查一次组织，单组织锁定，多组织切换和清空时更新大小限制', async ({ page }) => {
+  await openLibrary(page);
+  const a = { tagId: 'A', name: '门店甲', uploadMaxSizeMb: 1, uploadMaxSizeBytes: 1024 * 1024 };
+  const b = { tagId: 'B', name: '门店乙', uploadMaxSizeMb: 2, uploadMaxSizeBytes: 2 * 1024 * 1024 };
+  const calls: string[] = [];
+  const orgTagDetails = [a];
+  await page.route('**/users/org-tags', route => {
+    calls.push(route.request().method());
+    return route.fulfill({ json: { code: 200, data: { orgTagDetails } } });
+  });
+  const modal = await openUploadDialog(page);
+  const select = modal.locator('.n-select');
+  await expect(select).toContainText(a.name);
+  await expect(select.locator('input')).toBeDisabled();
+  await expect(modal).toContainText('不超过 1 MB');
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click();
+  await expect(modal).toHaveCount(0);
+  expect(calls).toEqual(['GET']);
+
+  orgTagDetails.push(b);
+  await openUploadDialog(page);
+  await expect(select.locator('input')).toBeEnabled();
+  await expect(modal).not.toContainText('不超过');
+  await select.click();
+  await page.locator('.n-base-select-option').getByText(a.name).click();
+  await modal.locator('input[type="file"]').setInputFiles({
+    name: '测试.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.alloc(a.uploadMaxSizeBytes + 1)
+  });
+  const save = modal.getByRole('button', { name: /^保\s*存$/ });
+  await expect(save).toBeDisabled();
+  await select.hover();
+  await select.locator('.n-base-clear').click();
+  await expect(modal).not.toContainText('不超过');
+  await select.click();
+  await page.locator('.n-base-select-option').getByText(b.name).click();
+  await expect(modal).toContainText('不超过 2 MB');
+  await expect(save).toBeEnabled();
+  const chunk = page.waitForRequest('**/upload/chunk');
+  await save.click();
+  expect((await chunk).postData()).toContain('name="orgTag"\r\n\r\nB\r\n');
+  expect(calls).toEqual(['GET', 'GET']);
+});
+
+test('上传弹窗重开后可以从组织查询失败中恢复，旧响应不能覆盖新组织', async ({ page }) => {
+  await openLibrary(page);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const path = '**/users/org-tags';
+  await page.route(
+    path,
+    async route => {
+      await delayed;
+      await route.fulfill({ json: { code: 200, data: { orgTagDetails: [{ tagId: 'B', name: '门店乙' }] } } });
+    },
+    { times: 1 }
+  );
+  const first = page.waitForRequest(path);
+  const modal = await openUploadDialog(page);
+  const request = await first;
+  const cancel = modal.getByRole('button', { name: /^取\s*消$/ });
+  await cancel.click();
+  await expect(modal).toHaveCount(0);
+  await page.route(path, route => route.fulfill({ json: { code: 500, message: '组织暂不可用' } }), { times: 1 });
+  await openUploadDialog(page);
+  await expect(page.getByText('组织暂不可用')).toBeVisible();
+  await expect(modal.locator('.n-select')).not.toContainText('门店');
+  await cancel.click();
+  await expect(modal).toHaveCount(0);
+  await openUploadDialog(page);
+  const select = modal.locator('.n-select');
+  await expect(select).toContainText('门店甲');
+  release();
+  expect(await request.response()).toBeNull();
+  await expect(select).toContainText('门店甲');
+});
 
 test('他人已公开同内容文件不阻止本人上传', async ({ page }) => {
   await openLibrary(page, 'USER', [shared]);
