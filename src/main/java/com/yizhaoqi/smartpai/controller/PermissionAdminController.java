@@ -26,9 +26,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/admin/permissions")
@@ -71,14 +73,25 @@ public class PermissionAdminController {
 
     @GetMapping("/roles")
     public ResponseEntity<?> roles() {
-        return success(businessRoleRepository.findAll().stream().map(role -> Map.of(
+        List<BusinessRole> roles = businessRoleRepository.findAll();
+        // 每个角色保留自己的权限列表，包括无权限和停用的角色。按批查询限制 IN 参数数量。
+        Map<Long, List<String>> codesByRole = roles.stream()
+                .collect(Collectors.toMap(BusinessRole::getId, role -> new ArrayList<>()));
+        final int batchSize = 500;
+        for (int start = 0; start < roles.size(); start += batchSize) {
+            int end = Math.min(start + batchSize, roles.size());
+            List<Long> ids = roles.subList(start, end).stream().map(BusinessRole::getId).toList();
+            for (var permission : rolePermissionRepository.findCodesByRoleIdIn(ids)) {
+                codesByRole.get(permission.roleId()).add(permission.permissionCode());
+            }
+        }
+        return success(roles.stream().map(role -> Map.of(
                 "id", role.getId(),
                 "code", role.getCode(),
                 "name", role.getName(),
                 "active", role.isActive(),
                 "systemRole", role.isSystemRole(),
-                "permissionCodes", rolePermissionRepository.findByRoleId(role.getId()).stream()
-                        .map(RolePermission::getPermissionCode).toList()
+                "permissionCodes", codesByRole.get(role.getId())
         )).toList());
     }
 
