@@ -567,12 +567,74 @@ public class ParseService {
     }
 
     private String normalizeLiteParseLine(String line) {
-        if (line == null || line.isBlank()) {
+        if (line == null) {
             return "";
         }
 
-        String cleaned = line.strip()
-                .replaceAll("[ \\t\\x0B\\f]+", " ");
+        // strip 后每段行内空白都在两个非空白字符之间。
+        // 清洗只改空白，因此每段可独立决定删除或折叠，未改动的行不必复制。
+        String text = line.strip();
+        StringBuilder result = null;
+        int copiedUntil = 0;
+        for (int i = 1; i < text.length(); i++) {
+            if (!isLiteParseSpace(text.charAt(i))) {
+                continue;
+            }
+            int start = i;
+            do {
+                // 页级入口已拆行。若直接传入换行符，仍按原正则区分换行与行内空白。
+                if (text.charAt(i) == '\r' || text.charAt(i) == '\n') {
+                    return normalizeLiteParseLineWithRegex(text);
+                }
+                i++;
+            } while (isLiteParseSpace(text.charAt(i)));
+            char left = text.charAt(start - 1);
+            char right = text.charAt(i);
+            if (Character.isSurrogate(left) || Character.isSurrogate(right)) {
+                // Java 正则对补充平面汉字的前顾与后顾可能不对称，沿用原规则。
+                return normalizeLiteParseLineWithRegex(text);
+            }
+            boolean remove = shouldRemoveLiteParseSpace(left, right);
+            if (!remove && i == start + 1 && text.charAt(start) == ' ') {
+                continue;
+            }
+            if (result == null) {
+                result = new StringBuilder(text.length());
+            }
+            result.append(text, copiedUntil, start);
+            if (!remove) {
+                result.append(' ');
+            }
+            copiedUntil = i;
+        }
+        if (result == null) {
+            return text.trim();
+        }
+        return result.append(text, copiedUntil, text.length()).toString().trim();
+    }
+
+    private static boolean isLiteParseSpace(char c) {
+        // Java 默认 \s 只含普通空格和 U+0009 至 U+000D。
+        return c == ' ' || (c >= '\t' && c <= '\r');
+    }
+
+    private static boolean shouldRemoveLiteParseSpace(char left, char right) {
+        if ("，。！？；：、）】》".indexOf(right) >= 0 || "（【《".indexOf(left) >= 0) {
+            return true;
+        }
+        if (Character.UnicodeScript.of(right) == Character.UnicodeScript.HAN) {
+            return isAsciiLetterOrDigit(left) || "，。！？；：、".indexOf(left) >= 0
+                    || Character.UnicodeScript.of(left) == Character.UnicodeScript.HAN;
+        }
+        return isAsciiLetterOrDigit(right) && Character.UnicodeScript.of(left) == Character.UnicodeScript.HAN;
+    }
+
+    private static boolean isAsciiLetterOrDigit(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    }
+
+    private static String normalizeLiteParseLineWithRegex(String text) {
+        String cleaned = text.replaceAll("[ \\t\\x0B\\f]+", " ");
 
         cleaned = cleaned.replaceAll("(?<=\\p{IsHan})\\s+(?=\\p{IsHan})", "");
         cleaned = cleaned.replaceAll("(?<=[A-Za-z0-9])\\s+(?=\\p{IsHan})", "");

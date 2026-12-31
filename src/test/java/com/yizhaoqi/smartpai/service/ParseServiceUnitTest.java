@@ -380,6 +380,35 @@ class ParseServiceUnitTest {
     }
 
     @Test
+    void normalizeLiteParseLineReusesUnchangedEnglishText() {
+        // 普通英文单词间的单个空格无需重写，整行可直接复用。
+        String line = "Stock ID 132 / SKU-A 1.60";
+        assertSame(line, ReflectionTestUtils.invokeMethod(parseService, "normalizeLiteParseLine", line));
+    }
+
+    @Test
+    void normalizeLiteParseTextPreservesMixedScriptsAndOcrPunctuation() throws Exception {
+        assertEquals("第3条㐀〇々，复核， A B型号 （12）】》",
+                normalizeLiteParseText("  第\u00a03 条\t㐀\u000B〇\f々 ， 复核 ， A B   型 号 （ 12 ） 】 》  "));
+        assertEquals("Ａ 汉 α 3.50 / 2片【开】《关》！下一条",
+                normalizeLiteParseText("Ａ 汉 α 3.50 / 2 片【 开 】《 关 》 ！ 下 一 条"));
+        // 原正则在 JDK 17 上对扩展区汉字的前顾和后顾不对称。
+        assertEquals("𠀀 汉𠀀 A𠀀，𠀀 🧾 配镜",
+                normalizeLiteParseText("𠀀 汉 𠀀 A 𠀀 ， 𠀀 🧾 配 镜"));
+    }
+
+    @Test
+    void normalizeLiteParseTextPreservesLineBoundariesAndNonAsciiSpaces() throws Exception {
+        assertEquals("配镜\n\nNo. 2 / 4X\n末页",
+                normalizeLiteParseText("\r\nNo. 2 / 4%\r配 镜\r\n\u3000\r\nNo. 3 / 4\r\n\r\nNo. 2 / 4X\r末 页\r"));
+        assertEquals("\u3000 中\u3000 文\u2009 字",
+                normalizeLiteParseText("\u0000\u3000 中\u3000 文\u2009 字\u0000"));
+        assertEquals("", normalizeLiteParseText("\n\u00a0\t\r\nNo. 2 / 2\n"));
+        assertEquals("配镜/A\r\nB", ReflectionTestUtils.invokeMethod(
+                parseService, "normalizeLiteParseLine", "配 \r\n 镜/A\r\nB"));
+    }
+
+    @Test
     void testNormalizeLiteParseText_CleansChineseOcrSpacingAndPageFooter() throws Exception {
         String text = """
                 哥们 明年
