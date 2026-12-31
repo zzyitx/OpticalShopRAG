@@ -74,7 +74,7 @@ public class UploadService {
         String fileType = getFileType(fileName);
         String contentType = file.getContentType();
         
-        logger.info("[uploadChunk] 开始处理分片上传请求 => fileMd5: {}, chunkIndex: {}, totalSize: {}, fileName: {}, fileType: {}, contentType: {}, fileSize: {}, orgTag: {}, isPublic: {}, userId: {}", 
+        logger.debug("[uploadChunk] 开始处理分片上传请求 => fileMd5: {}, chunkIndex: {}, totalSize: {}, fileName: {}, fileType: {}, contentType: {}, fileSize: {}, orgTag: {}, isPublic: {}, userId: {}",
                    fileMd5, chunkIndex, totalSize, fileName, fileType, contentType, file.getSize(), orgTag, isPublic, userId);
         
         try {
@@ -121,7 +121,7 @@ public class UploadService {
             logger.debug("构建分片存储路径 => fileName: {}, path: {}", fileName, storagePath);
 
             try {
-                logger.info("开始上传分片到MinIO => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}, path: {}, size: {}, contentType: {}",
+                logger.debug("开始上传分片到MinIO => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}, path: {}, size: {}, contentType: {}",
                           fileMd5, fileName, fileType, chunkIndex, storagePath, file.getSize(), contentType);
 
                 PutObjectArgs putObjectArgs = PutObjectArgs.builder()
@@ -132,7 +132,7 @@ public class UploadService {
                         .build();
 
                 minioClient.putObject(putObjectArgs);
-                logger.info("分片上传到MinIO成功 => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}", fileMd5, fileName, fileType, chunkIndex);
+                logger.debug("分片上传到MinIO成功 => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}", fileMd5, fileName, fileType, chunkIndex);
             } catch (Exception e) {
                 logger.error("分片上传到MinIO失败 => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}, 错误类型: {}, 错误信息: {}",
                           fileMd5, fileName, fileType, chunkIndex, e.getClass().getName(), e.getMessage(), e);
@@ -150,11 +150,11 @@ public class UploadService {
             logger.debug("保存分片信息到数据库 => fileMd5: {}, fileName: {}, chunkIndex: {}, chunkMd5: {}, storagePath: {}",
                       fileMd5, fileName, chunkIndex, chunkMd5, storagePath);
             saveChunkInfo(fileMd5, chunkIndex, chunkMd5, storagePath);
-            logger.info("分片信息已保存到数据库 => fileMd5: {}, fileName: {}, chunkIndex: {}", fileMd5, fileName, chunkIndex);
+            logger.debug("分片信息已保存到数据库 => fileMd5: {}, fileName: {}, chunkIndex: {}", fileMd5, fileName, chunkIndex);
 
             markChunkUploadedQuietly(fileMd5, chunkIndex, userId, fileName);
             
-            logger.info("分片处理完成 => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}", fileMd5, fileName, fileType, chunkIndex);
+            logger.debug("分片处理完成 => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}", fileMd5, fileName, fileType, chunkIndex);
         } catch (Exception e) {
             logger.error("分片上传过程中发生错误 => fileMd5: {}, fileName: {}, fileType: {}, chunkIndex: {}, 错误类型: {}, 错误信息: {}", 
                        fileMd5, fileName, fileType, chunkIndex, e.getClass().getName(), e.getMessage(), e);
