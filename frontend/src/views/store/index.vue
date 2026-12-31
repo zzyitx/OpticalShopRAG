@@ -54,7 +54,7 @@ const canUpdateSalesBill = computed(() => authStore.hasPermission('store.sales-b
 const canImportSalesBills = computed(() => authStore.hasPermission('store.sales-bill.import'));
 const canDownloadTemplate = computed(() => authStore.hasPermission('store.sales-bill.template.download'));
 const hasStoreTabs = computed(() => canViewProducts.value || canViewInventory.value || canViewSalesBills.value);
-const activeTab = ref<string>();
+const activeTab = ref<string>(initialTab());
 const dashboard = ref<StoreDashboardView>({
   productCount: 0,
   riskStockCount: 0,
@@ -64,6 +64,9 @@ const dashboard = ref<StoreDashboardView>({
 const products = ref<StoreProductView[]>([]);
 const stocks = ref<StoreStockView[]>([]);
 const bills = ref<StoreSalesBillView[]>([]);
+const billState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle');
+const loadingVisibleBills = computed(() => activeTab.value === 'sales-bills' && billState.value === 'loading');
+let storeVersion = 0;
 const inbounds = ref<StoreInventoryOrderView[]>([]);
 const outbounds = ref<StoreInventoryOrderView[]>([]);
 const ledgers = ref<StoreLedgerView[]>([]);
@@ -207,56 +210,83 @@ const ledgerColumns: DataTableColumns<StoreLedgerView> = [
   { title: '变动后', key: 'quantityAfter', width: 80 }
 ];
 
+// 与下方页签顺序一致，仅有销售查看权限时首屏就需要账单。
+function initialTab() {
+  if (canViewProducts.value) return 'products';
+  if (canViewInventory.value) return 'inventory';
+  return 'sales-bills';
+}
+
+async function loadSalesBills() {
+  if (!canViewSalesBills.value || activeTab.value !== 'sales-bills') return;
+  // 切回销售页时复用在途请求和成功的空列表。失败后允许重试。
+  if (billState.value === 'loading' || billState.value === 'ready') return;
+  const version = storeVersion;
+  billState.value = 'loading';
+  const { error, data } = await fetchStoreSalesBills();
+  if (version !== storeVersion || !canViewSalesBills.value) return;
+  if (error || !data) {
+    billState.value = 'failed';
+    return;
+  }
+  bills.value = data;
+  billState.value = 'ready';
+}
+
+// 从客户历史进入编辑也会切换页签。
+watch(activeTab, loadSalesBills);
+
 async function loadStoreData() {
+  // 刷新或写入成功后旧列表及其在途响应都失效。隐藏的销售页等下次打开再取数。
+  storeVersion += 1;
+  const version = storeVersion;
+  bills.value = [];
+  billState.value = 'idle';
+  const sales = loadSalesBills();
   loading.value = true;
   try {
     const tasks: Promise<void>[] = [];
     if (canViewDashboard.value)
       tasks.push(
         fetchStoreDashboard().then(({ error, data }) => {
-          if (!error && data) dashboard.value = data;
+          if (version === storeVersion && !error && data) dashboard.value = data;
         })
       );
     if (canViewProducts.value)
       tasks.push(
         fetchStoreProducts().then(({ error, data }) => {
-          if (!error && data) products.value = data;
+          if (version === storeVersion && !error && data) products.value = data;
         })
       );
     if (canViewInventory.value) {
       tasks.push(
         fetchStoreStocks().then(({ error, data }) => {
-          if (!error && data) stocks.value = data;
+          if (version === storeVersion && !error && data) stocks.value = data;
         })
       );
       tasks.push(
         fetchStoreInbounds().then(({ error, data }) => {
-          if (!error && data) inbounds.value = data;
+          if (version === storeVersion && !error && data) inbounds.value = data;
         })
       );
       tasks.push(
         fetchStoreOutbounds().then(({ error, data }) => {
-          if (!error && data) outbounds.value = data;
+          if (version === storeVersion && !error && data) outbounds.value = data;
         })
       );
       tasks.push(
         fetchStoreLedgers().then(({ error, data }) => {
-          if (!error && data) ledgers.value = data;
+          if (version === storeVersion && !error && data) ledgers.value = data;
         })
       );
     }
-    if (canViewSalesBills.value) {
-      tasks.push(
-        fetchStoreSalesBills().then(({ error, data }) => {
-          if (!error && data) bills.value = data;
-        })
-      );
-      if (historyQueried) tasks.push(queryHistory());
-    }
+    if (canViewSalesBills.value && historyQueried) tasks.push(queryHistory());
     await Promise.all(tasks);
   } finally {
-    loading.value = false;
+    if (version === storeVersion) loading.value = false;
   }
+  // 保持保存时的防重提交，切回其他页后工具栏无须等待隐藏的账单列表。
+  await sales;
 }
 
 async function createProduct() {
@@ -441,7 +471,7 @@ onMounted(loadStoreData);
           <NUpload v-if="canImportSalesBills" :show-file-list="false" accept=".xlsx,.csv" :custom-request="importBills">
             <NButton secondary>导入账单</NButton>
           </NUpload>
-          <NButton type="primary" :loading="loading" @click="loadStoreData">刷新</NButton>
+          <NButton type="primary" :loading="loading || loadingVisibleBills" @click="loadStoreData">刷新</NButton>
         </NSpace>
       </div>
     </NCard>
@@ -580,7 +610,15 @@ onMounted(loadStoreData);
               <NButton size="small" :disabled="savingBill" @click="billItems.splice(index, 1)">移除</NButton>
             </NSpace>
           </NCard>
-          <NDataTable class="mt-12px" :columns="billColumns" :data="bills" />
+          <div v-if="billState === 'loading'" class="mt-12px flex-center" role="status">
+            <NSpin size="small" description="正在加载销售账单" />
+          </div>
+          <NEmpty v-else-if="billState === 'failed'" class="mt-12px" description="销售账单加载失败">
+            <template #extra>
+              <NButton @click="loadSalesBills">重试</NButton>
+            </template>
+          </NEmpty>
+          <NDataTable v-else class="mt-12px" :columns="billColumns" :data="bills" />
         </NTabPane>
 
         <NTabPane v-if="canViewSalesBills" name="customer-history" tab="客户历史">
