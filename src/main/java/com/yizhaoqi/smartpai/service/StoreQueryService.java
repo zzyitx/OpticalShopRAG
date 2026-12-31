@@ -87,16 +87,15 @@ public class StoreQueryService {
         }
         List<StoreInventoryStock> stocks = stockRepository.searchStocks(sku, status, warningOnly, PageRequest.of(0, limit));
 
-        // 商品档案按 SKU 去重批量读取，库存仍逐条展示。
+        // 按 SKU 去重批量读取商品名，库存仍按原顺序逐仓展示。
         LinkedHashSet<String> skuSet = new LinkedHashSet<>();
         for (StoreInventoryStock stock : stocks) {
             skuSet.add(stock.getProductSku());
         }
-        Map<String, StoreProduct> productsBySku = findProductsBySku(new ArrayList<>(skuSet));
+        Map<String, String> namesBySku = findProductNamesBySku(new ArrayList<>(skuSet));
         List<InventoryView> inventory = new ArrayList<>(stocks.size());
         for (StoreInventoryStock stock : stocks) {
-            StoreProduct product = productsBySku.get(stock.getProductSku());
-            inventory.add(toInventoryView(stock, product));
+            inventory.add(toInventoryView(stock, namesBySku.get(stock.getProductSku())));
         }
         return result("store_inventory_stock", "实时库存", List.copyOf(inventory), limit, this::formatInventory);
     }
@@ -236,10 +235,10 @@ public class StoreQueryService {
         );
     }
 
-    private InventoryView toInventoryView(StoreInventoryStock stock, StoreProduct product) {
+    private InventoryView toInventoryView(StoreInventoryStock stock, String productName) {
         return new InventoryView(
                 stock.getProductSku(),
-                product == null ? null : product.getName(),
+                productName,
                 stock.getWarehouseCode(),
                 stock.getCurrentQuantity(),
                 stock.getAvailableQuantity(),
@@ -285,15 +284,15 @@ public class StoreQueryService {
         );
     }
 
-    private Map<String, StoreProduct> findProductsBySku(List<String> skuList) {
+    private Map<String, String> findProductNamesBySku(List<String> skuList) {
         if (skuList == null || skuList.isEmpty()) {
             return Map.of();
         }
-        Map<String, StoreProduct> productsBySku = new LinkedHashMap<>();
-        for (StoreProduct product : productRepository.findBySkuIn(skuList)) {
-            productsBySku.putIfAbsent(product.getSku(), product);
+        Map<String, String> namesBySku = new LinkedHashMap<>();
+        for (StoreProductRepository.ProductName product : productRepository.findNamesBySkuIn(skuList)) {
+            namesBySku.putIfAbsent(product.sku(), product.name());
         }
-        return productsBySku;
+        return namesBySku;
     }
 
     private DateRange resolveDateRange(LocalDate startDate, LocalDate endDate) {

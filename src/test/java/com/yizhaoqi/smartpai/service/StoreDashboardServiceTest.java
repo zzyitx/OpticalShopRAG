@@ -14,6 +14,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,14 +35,7 @@ class StoreDashboardServiceTest {
     @Test
     void dashboardReadsEachTableOnceAndCountsBillsWithMissingAmounts() {
         LocalDate today = LocalDate.now();
-        StoreProduct product = new StoreProduct();
-        product.setSku("FRAME-1");
-        product.setName("镜框");
-        product.setCategory(StoreProduct.ProductCategory.FRAME);
-        product.setUnit(StoreProduct.ProductUnit.PIECE);
-        product.setSafeStock(2);
-        product.setStatus(StoreProduct.ProductStatus.ENABLED);
-        em.persist(product);
+        product("FRAME-1", StoreProduct.ProductStatus.ENABLED);
         stock("FRAME-1", StoreInventoryStock.StockStatus.LOW_STOCK);
         stock("FRAME-2", StoreInventoryStock.StockStatus.OUT_OF_STOCK);
         stock("FRAME-3", StoreInventoryStock.StockStatus.DISABLED);
@@ -57,6 +51,33 @@ class StoreDashboardServiceTest {
         assertEquals(2L, view.todayBillCount());
         assertEquals(new BigDecimal("1299.00"), view.todayActualAmount());
         assertEquals(3, stats.getPrepareStatementCount());
+    }
+
+    @Test
+    void inventoryLooksUpNamesOnceWithoutLoadingProductEntities() {
+        product("A", StoreProduct.ProductStatus.DISABLED);
+        product("B", StoreProduct.ProductStatus.ENABLED);
+        var low = StoreInventoryStock.StockStatus.LOW_STOCK;
+        stock("A", low, "EAST", 4, 6);
+        stock("B", low, "EAST", 2, 6);
+        stock("A", low, "WEST", 1, 6);
+        stock("a", low, "NORTH", 3, 6);
+        stock("MISSING", low, "WEST", 5, 6);
+        Statistics stats = startCounting();
+        em.clear();
+
+        var result = queries.queryInventory(new StoreQueryService.InventoryQuery(null, low, true, 10));
+
+        assertEquals(List.of(
+                new StoreQueryService.InventoryView("A", "镜框", "WEST", 1, 1, 6, low, null, null),
+                new StoreQueryService.InventoryView("B", "镜框", "EAST", 2, 2, 6, low, null, null),
+                new StoreQueryService.InventoryView("a", null, "NORTH", 3, 3, 6, low, null, null),
+                new StoreQueryService.InventoryView("A", "镜框", "EAST", 4, 4, 6, low, null, null),
+                new StoreQueryService.InventoryView("MISSING", null, "WEST", 5, 5, 6, low, null, null)
+        ), result.data());
+        assertTrue(result.content().contains("MISSING -，现存：5"));
+        assertEquals(2, stats.getPrepareStatementCount());
+        assertEquals(0, stats.getEntityStatistics(StoreProduct.class.getName()).getLoadCount());
     }
 
     @Test
@@ -99,13 +120,28 @@ class StoreDashboardServiceTest {
         return stats;
     }
 
+    private void product(String sku, StoreProduct.ProductStatus status) {
+        StoreProduct product = new StoreProduct();
+        product.setSku(sku);
+        product.setName("镜框");
+        product.setCategory(StoreProduct.ProductCategory.FRAME);
+        product.setUnit(StoreProduct.ProductUnit.PIECE);
+        product.setSafeStock(2);
+        product.setStatus(status);
+        em.persist(product);
+    }
+
     private void stock(String sku, StoreInventoryStock.StockStatus status) {
+        stock(sku, status, "DEFAULT", 1, 2);
+    }
+
+    private void stock(String sku, StoreInventoryStock.StockStatus status, String warehouse, int quantity, int safeStock) {
         StoreInventoryStock stock = new StoreInventoryStock();
         stock.setProductSku(sku);
-        stock.setWarehouseCode("DEFAULT");
-        stock.setCurrentQuantity(1);
-        stock.setAvailableQuantity(1);
-        stock.setSafeStock(2);
+        stock.setWarehouseCode(warehouse);
+        stock.setCurrentQuantity(quantity);
+        stock.setAvailableQuantity(quantity);
+        stock.setSafeStock(safeStock);
         stock.setStatus(status);
         em.persist(stock);
     }
