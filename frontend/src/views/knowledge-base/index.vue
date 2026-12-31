@@ -421,6 +421,7 @@ function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
 }
 
 let vectorizationPollingTimer: number | null = null;
+let disposed = false;
 
 function clearVectorizationPolling() {
   if (vectorizationPollingTimer) {
@@ -432,7 +433,8 @@ function clearVectorizationPolling() {
 function scheduleVectorizationPolling() {
   clearVectorizationPolling();
 
-  if (!tasks.value.some(item => isVectorizationProcessing(item))) {
+  // 卸载时轮询可能已在等待 getData，迟到的响应不能再启动下一轮。
+  if (disposed || !tasks.value.some(item => isVectorizationProcessing(item))) {
     return;
   }
 
@@ -454,6 +456,7 @@ watch(
 );
 
 onUnmounted(() => {
+  disposed = true;
   clearVectorizationPolling();
 });
 

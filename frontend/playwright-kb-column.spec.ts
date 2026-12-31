@@ -116,6 +116,50 @@ test('同摘要分开显示归属和向量化列，普通用户只可删除自�
   await expect(fileRow(page, shared.fileName)).toBeVisible();
 });
 
+test('离开知识库后迟到的向量化响应不会重启轮询，返回后可继续查询', async ({ page }) => {
+  await page.clock.install();
+  await openLibrary(page, 'USER', [{ ...mine, actualEmbeddingTokens: null, vectorizationStatus: 'PROCESSING' }]);
+  const row = fileRow(page, mine.fileName);
+  await expect(row).toContainText('向量化处理中');
+
+  const path = '**/documents/accessible?*';
+  const calls: string[] = [];
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  await page.route(path, async route => {
+    calls.push(route.request().method());
+    if (calls.length === 1) await delayed;
+    await route.fallback();
+  });
+  const sent = page.waitForRequest(path);
+  await page.clock.fastForward(3100);
+  const pending = await sent;
+  // 保持同一文档，让已卸载组件的回调仍有机会执行。
+  await page.evaluate(() => {
+    location.hash = '#/404';
+  });
+  await expect(page.getByRole('button', { name: '返回首页' })).toBeVisible();
+  await expect(row).toHaveCount(0);
+  release();
+  const response = await pending.response();
+  expect(response?.status()).toBe(200);
+  await response?.finished();
+  await page.clock.runFor(9500);
+  expect(calls).toEqual(['GET']);
+
+  await page.evaluate(() => {
+    location.hash = '#/knowledge-base';
+  });
+  await expect(row).toContainText('向量化处理中');
+  expect(calls).toEqual(['GET', 'GET']);
+  const next = page.waitForResponse(path);
+  await page.clock.fastForward(3100);
+  expect((await next).status()).toBe(200);
+  expect(calls).toEqual(['GET', 'GET', 'GET']);
+});
+
 test('管理员翻页后预览、下载、重试、删除指向所选上传人', async ({ page }) => {
   const fillers = Array.from({ length: 19 }, (_, index) => ({
     ...mine,
@@ -244,6 +288,8 @@ test('他人已公开同内容文件不阻止本人上传', async ({ page }) => 
   const merged = page.waitForRequest('**/upload/merge', { timeout: 10000 });
   await submitUpload(page);
   expect((await merged).postDataJSON()).toMatchObject({ fileMd5: md5, fileName: mine.fileName });
+  // 新文件尚未出现在远端列表中，合并后的首次轮询仍要取回实际用量。
+  await expect(fileRow(page, mine.fileName)).toContainText('3 Tokens', { timeout: 10000 });
   await expect(fileRow(page, mine.fileName)).toContainText('门店甲');
   await expect(fileRow(page, shared.fileName)).toContainText('门店乙');
 });
