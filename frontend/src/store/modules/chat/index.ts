@@ -442,7 +442,6 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
     }
   });
 
-  const scrollToBottom = ref<null | (() => void)>(null);
   const isRateLimited = computed(() => rateLimitRemainingSeconds.value > 0);
   const connectionStatus = computed(() => {
     if (wsStatus.value === 'CONNECTING' && handshakeConfirmed.value) {
@@ -472,7 +471,6 @@ export const useChatStore = defineStore(SetupStoreId.Chat, () => {
     wsOpen,
     wsClose,
     sessionId,
-    scrollToBottom,
     clearRateLimitCountdown,
     startRateLimitCountdown,
     handleAuthReset,

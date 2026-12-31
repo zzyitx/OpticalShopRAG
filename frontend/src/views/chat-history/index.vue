@@ -1,25 +1,12 @@
 <script setup lang="ts">
-import type { NScrollbar } from 'naive-ui';
-import { VueMarkdownItProvider } from '@/vendor/vue-markdown-shiki';
-import ChatMessage from '../chat/modules/chat-message.vue';
+import MessageHistory from '../chat/modules/message-history.vue';
 
 defineOptions({
   name: 'ChatHistory'
 });
 
-const scrollbarRef = ref<InstanceType<typeof NScrollbar>>();
-
 const list = ref<Api.Chat.Message[]>([]);
 const loading = ref(false);
-
-function scrollToBottom() {
-  setTimeout(() => {
-    scrollbarRef.value?.scrollBy({
-      top: 999999999999999,
-      behavior: 'auto'
-    });
-  }, 100);
-}
 
 const range = ref<[number, number] | null>(null);
 const userId = ref<number | null>(null);
@@ -57,10 +44,7 @@ watch(
       params: query
     });
     if (stale) return;
-    if (!error && data) {
-      list.value = data;
-      scrollToBottom();
-    }
+    if (!error && data) list.value = data;
     loading.value = false;
   },
   { immediate: true }
@@ -91,13 +75,8 @@ watch(
         </NForm>
       </div>
     </Teleport>
-    <NScrollbar ref="scrollbarRef">
-      <NSpin :show="loading" class="h-full">
-        <VueMarkdownItProvider>
-          <ChatMessage v-for="(item, index) in list" :key="index" :msg="item" />
-        </VueMarkdownItProvider>
-        <NEmpty v-if="!list.length" description="暂无数据" class="mt-60" />
-      </NSpin>
-    </NScrollbar>
+    <MessageHistory :messages="list" :loading="loading">
+      <NEmpty v-if="!loading" description="暂无数据" class="mt-60" />
+    </MessageHistory>
   </div>
 </template>
