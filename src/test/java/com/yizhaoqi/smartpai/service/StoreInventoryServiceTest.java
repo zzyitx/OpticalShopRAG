@@ -374,10 +374,10 @@ class StoreInventoryServiceTest {
 
     @Test
     void shouldListInboundOrdersWithBoundedFilters() {
-        StoreInboundOrder order = new StoreInboundOrder();
-        order.setId(11L);
-        order.setOrderNo("IN-001");
-        order.setStatus(StoreInboundOrder.InboundStatus.DRAFT);
+        var order = Mockito.mock(StoreInboundOrderRepository.OrderSummary.class);
+        when(order.getId()).thenReturn(11L);
+        when(order.getOrderNo()).thenReturn("IN-001");
+        when(order.getStatus()).thenReturn(StoreInboundOrder.InboundStatus.DRAFT);
         when(inboundOrderRepository.searchOrders(
                 eq("IN-001"),
                 eq(StoreInboundOrder.InboundStatus.DRAFT),
@@ -397,8 +397,8 @@ class StoreInventoryServiceTest {
                 )
         );
 
-        assertEquals(1, result.size());
-        assertEquals("IN-001", result.get(0).orderNo());
+        assertEquals(List.of(new StoreInventoryService.InboundOrderView(
+                11L, "IN-001", StoreInboundOrder.InboundStatus.DRAFT)), result);
         verify(inboundOrderRepository).searchOrders(
                 "IN-001",
                 StoreInboundOrder.InboundStatus.DRAFT,
@@ -410,10 +410,10 @@ class StoreInventoryServiceTest {
 
     @Test
     void shouldListOutboundOrdersWithBoundedFilters() {
-        StoreOutboundOrder order = new StoreOutboundOrder();
-        order.setId(12L);
-        order.setOrderNo("OUT-001");
-        order.setStatus(StoreOutboundOrder.OutboundStatus.CONFIRMED);
+        var order = Mockito.mock(StoreOutboundOrderRepository.OrderSummary.class);
+        when(order.getId()).thenReturn(12L);
+        when(order.getOrderNo()).thenReturn("OUT-001");
+        when(order.getStatus()).thenReturn(StoreOutboundOrder.OutboundStatus.CONFIRMED);
         when(outboundOrderRepository.searchOrders(
                 eq("OUT-001"),
                 eq(StoreOutboundOrder.OutboundStatus.CONFIRMED),
@@ -433,8 +433,8 @@ class StoreInventoryServiceTest {
                 )
         );
 
-        assertEquals(1, result.size());
-        assertEquals("OUT-001", result.get(0).orderNo());
+        assertEquals(List.of(new StoreInventoryService.OutboundOrderView(
+                12L, "OUT-001", StoreOutboundOrder.OutboundStatus.CONFIRMED)), result);
         verify(outboundOrderRepository).searchOrders(
                 "OUT-001",
                 StoreOutboundOrder.OutboundStatus.CONFIRMED,

@@ -92,7 +92,7 @@ public class StoreInventoryService {
                         endAt(resolved.endDate()),
                         pageRequest(resolved.page(), resolved.size())
                 ).stream()
-                .map(this::toInboundOrderView)
+                .map(order -> new InboundOrderView(order.getId(), order.getOrderNo(), order.getStatus()))
                 .toList();
     }
 
@@ -108,7 +108,7 @@ public class StoreInventoryService {
                         endAt(resolved.endDate()),
                         pageRequest(resolved.page(), resolved.size())
                 ).stream()
-                .map(this::toOutboundOrderView)
+                .map(order -> new OutboundOrderView(order.getId(), order.getOrderNo(), order.getStatus()))
                 .toList();
     }
 
