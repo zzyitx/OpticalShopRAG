@@ -7,7 +7,7 @@ defineOptions({
 
 const loading = ref(false);
 const visible = defineModel<boolean>('visible', { default: false });
-const singleOrgOnly = ref(false);
+const orgOptions = ref<Api.OrgTag.Details[]>([]);
 
 const authStore = useAuthStore();
 
@@ -59,33 +59,33 @@ async function handleSubmit() {
   close();
 }
 
-async function presetSingleOrgForUser() {
-  const { error, data } = await request<Api.OrgTag.Mine>({ url: '/users/org-tags' });
-  if (error || !visible.value) return;
-
-  const orgTagDetails = data.orgTagDetails || [];
-  if (orgTagDetails.length !== 1) return;
-
-  const singleOrg = orgTagDetails[0];
-  model.value.orgTag = singleOrg.tagId;
-  onUpdate(singleOrg);
-  singleOrgOnly.value = true;
-}
-
-watch(visible, () => {
-  if (visible.value) {
+watch(
+  [visible, () => authStore.userInfo.id, () => authStore.sessionVersion, () => authStore.isAdmin],
+  async ([open, userId], _, onCleanup) => {
+    if (!open) return;
     model.value = createDefaultModel();
-    singleOrgOnly.value = false;
-    if (!authStore.isAdmin) {
-      presetSingleOrgForUser();
-    }
+    orgOptions.value = [];
     restoreValidation();
+    if (!userId || authStore.isAdmin) return;
+
+    // 关闭或换号时取消旧查询，避免迟到的错误提示和组织限额影响下次上传。
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    const { error, data } = await request<Api.OrgTag.Mine>({ url: '/users/org-tags', signal: controller.signal });
+    if (controller.signal.aborted || error) return;
+
+    orgOptions.value = data?.orgTagDetails ?? [];
+    if (orgOptions.value.length === 1) {
+      const [singleOrg] = orgOptions.value;
+      model.value.orgTag = singleOrg.tagId;
+      onUpdate(singleOrg);
+    }
   }
-});
+);
 
 function onUpdate(option: unknown) {
   if (option) {
-    const selected = option as Api.OrgTag.Item;
+    const selected = option as Api.OrgTag.Details;
     model.value.orgTagName = selected.name;
     model.value.uploadMaxSizeBytes = selected.uploadMaxSizeBytes;
     model.value.uploadMaxSizeMb = selected.uploadMaxSizeMb;
@@ -111,14 +111,15 @@ function onUpdate(option: unknown) {
         <OrgTagCascader v-model:value="model.orgTag" @change="onUpdate" />
       </NFormItem>
       <NFormItem v-else label="组织标签" path="orgTag">
-        <TheSelect
+        <NSelect
           v-model:value="model.orgTag"
-          url="/users/org-tags"
-          key-field="orgTagDetails"
+          :options="orgOptions"
           label-field="name"
           value-field="tagId"
-          :disabled="singleOrgOnly"
-          @change="onUpdate"
+          :disabled="orgOptions.length === 1"
+          clearable
+          filterable
+          @update:value="(_, option) => onUpdate(option)"
         />
       </NFormItem>
 
