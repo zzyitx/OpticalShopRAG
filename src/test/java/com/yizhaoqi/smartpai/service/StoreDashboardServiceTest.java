@@ -92,6 +92,37 @@ class StoreDashboardServiceTest {
         assertEquals(0, view.todayActualAmount().signum());
     }
 
+    @Test
+    void caseSensitiveColumnsKeepCaseInsensitiveLookupsAndCombinedFilters() {
+        String sku = "Frame-A";
+        LocalDate day = LocalDate.of(2026, 6, 30);
+        StoreProduct product = new StoreProduct();
+        product.setSku(sku);
+        product.setName("镜架");
+        product.setCategory(StoreProduct.ProductCategory.FRAME);
+        product.setUnit(StoreProduct.ProductUnit.PIECE);
+        product.setSafeStock(2);
+        product.setStatus(StoreProduct.ProductStatus.ENABLED);
+        em.persist(product);
+        stock(sku, StoreInventoryStock.StockStatus.LOW_STOCK);
+        bill("Sale-A", day, "199.00");
+        em.flush();
+        em.clear();
+
+        assertEquals(sku, queries.queryProducts(new StoreQueryService.ProductQuery(
+                " frAME-a ", "镜架", null, null, StoreProduct.ProductCategory.FRAME, 1)).data().get(0).sku());
+        assertEquals(0, queries.queryProducts(new StoreQueryService.ProductQuery(
+                "frame-a", null, null, null, StoreProduct.ProductCategory.LENS, 1)).recordCount());
+        assertEquals("镜架", queries.queryInventory(new StoreQueryService.InventoryQuery(
+                "frame-A", StoreInventoryStock.StockStatus.LOW_STOCK, true, 1)).data().get(0).productName());
+        assertEquals(0, queries.queryInventory(new StoreQueryService.InventoryQuery(
+                "frame-A", StoreInventoryStock.StockStatus.NORMAL, false, 1)).recordCount());
+        assertEquals("Sale-A", queries.querySalesBills(new StoreQueryService.SalesBillQuery(
+                "13800000000", "客户", "sale-a", day, day, 1)).data().get(0).billNo());
+        assertEquals(0, queries.querySalesBills(new StoreQueryService.SalesBillQuery(
+                "missing", null, "sale-a", day, day, 1)).recordCount());
+    }
+
     private Statistics startCounting() {
         em.flush();
         Statistics stats = em.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();

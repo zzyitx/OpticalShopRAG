@@ -12,7 +12,7 @@ import org.springframework.data.repository.query.Param;
 import java.util.List;
 import java.util.Optional;
 
-public interface StoreInventoryStockRepository extends JpaRepository<StoreInventoryStock, Long> {
+public interface StoreInventoryStockRepository extends JpaRepository<StoreInventoryStock, Long>, StoreIdentifierLookup {
 
     Optional<StoreInventoryStock> findByProductSkuAndWarehouseCode(String productSku, String warehouseCode);
 
@@ -58,7 +58,10 @@ public interface StoreInventoryStockRepository extends JpaRepository<StoreInvent
 
     @Query("""
             select stock from StoreInventoryStock stock
-            where (:productSku is null or lower(stock.productSku) = lower(:productSku))
+            where (:productSku is null or (
+                (:useSkuIndex = false or stock.productSku = lower(:productSku))
+                and lower(stock.productSku) = lower(:productSku)
+            ))
               and (:status is null or stock.status = :status)
               and (
                 :warningOnly = false
@@ -70,7 +73,14 @@ public interface StoreInventoryStockRepository extends JpaRepository<StoreInvent
             order by stock.status asc, stock.currentQuantity asc, stock.updatedAt desc
             """)
     List<StoreInventoryStock> searchStocks(@Param("productSku") String productSku,
+                                           @Param("useSkuIndex") boolean useSkuIndex,
                                            @Param("status") StoreInventoryStock.StockStatus status,
                                            @Param("warningOnly") boolean warningOnly,
                                            Pageable pageable);
+
+    default List<StoreInventoryStock> searchStocks(String productSku, StoreInventoryStock.StockStatus status,
+                                                  boolean warningOnly, Pageable pageable) {
+        return searchStocks(productSku, supportsIndexedEquality("store_inventory_stock.product_sku"),
+                status, warningOnly, pageable);
+    }
 }

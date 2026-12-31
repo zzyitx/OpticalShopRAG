@@ -4,6 +4,7 @@ import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.StoreProduct;
 import com.yizhaoqi.smartpai.repository.StoreInventoryStockRepository;
 import com.yizhaoqi.smartpai.service.StoreInventoryService;
+import com.yizhaoqi.smartpai.service.StoreQueryService;
 import jakarta.persistence.EntityManagerFactory;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
@@ -29,6 +30,7 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -65,7 +67,7 @@ class SafetyMySqlIntegrationTest {
     @EnableAutoConfiguration
     @EntityScan(basePackageClasses = StoreProduct.class)
     @EnableJpaRepositories(basePackages = "com.yizhaoqi.smartpai.repository")
-    @Import(StoreInventoryService.class)
+    @Import({StoreInventoryService.class, StoreQueryService.class})
     static class DatabaseConfiguration {
     }
 
@@ -291,6 +293,46 @@ class SafetyMySqlIntegrationTest {
         assertEquals(0, ledgerCount(a));
         assertEquals(0, ledgerCount(b));
         assertEquals("DRAFT", jdbc.queryForObject("SELECT status FROM store_outbound_order WHERE id=?", String.class, id));
+    }
+
+    @Test
+    void exactStoreLookupsAvoidScanningUnrelatedRows() {
+        var queries = context.getBean(StoreQueryService.class);
+        LocalDate day = LocalDate.of(2026, 6, 30);
+        tx.executeWithoutResult(transaction -> {
+            transaction.setRollbackOnly();
+            for (int i = 0; i < 64; i++) {
+                String sku = "Fráme-𐐀-" + i;
+                jdbc.update("""
+                        INSERT INTO store_product (sku, name, category, unit, safe_stock, status)
+                        VALUES (?, '镜架', 'FRAME', 'PIECE', 0, 'ENABLED')
+                        """, sku);
+                seedStock(sku, 1);
+                jdbc.update("""
+                        INSERT INTO store_sales_bill (bill_no, customer_name, customer_phone, purchase_date)
+                        VALUES (?, '测试顾客', 'TEST', ?)
+                        """, sku, day);
+            }
+            // 同一事务内比较会话计数，避免把其他连接的读或墙钟抖动计入断言。
+            long before = sequentialReads();
+            String lookup = " fRAME-𐐨-41 ";
+            assertEquals(1, queries.queryProducts(new StoreQueryService.ProductQuery(
+                    lookup, "镜架", null, null, StoreProduct.ProductCategory.FRAME, 10)).recordCount());
+            assertEquals(1, queries.queryInventory(new StoreQueryService.InventoryQuery(
+                    lookup, null, false, 10)).recordCount());
+            assertEquals(1, inventory.listStocks(new StoreInventoryService.StockListQuery(
+                    lookup, null, 0, 10)).size());
+            assertEquals(1, queries.querySalesBills(new StoreQueryService.SalesBillQuery(
+                    null, "顾客", lookup, day, day, 10)).recordCount());
+            long reads = sequentialReads() - before;
+            assertTrue(reads < 32, "单条精确查询不应顺序读取整表或整段日期范围，实际读取 " + reads);
+        });
+    }
+
+    private long sequentialReads() {
+        return jdbc.queryForList("""
+                SHOW SESSION STATUS WHERE Variable_name IN ('Handler_read_rnd_next', 'Handler_read_next')
+                """).stream().mapToLong(row -> Long.parseLong(row.get("Value").toString())).sum();
     }
 
     private String createSchema() throws Exception {
