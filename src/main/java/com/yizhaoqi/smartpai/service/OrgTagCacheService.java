@@ -1,6 +1,5 @@
 package com.yizhaoqi.smartpai.service;
 
-import com.yizhaoqi.smartpai.model.OrganizationTag;
 import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.OrganizationTagRepository;
 import org.slf4j.Logger;
@@ -15,7 +14,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -85,11 +83,8 @@ public class OrgTagCacheService {
             }
             effectiveTags.add(currentTagId);
 
-            Optional<OrganizationTag> tagOptional = organizationTagRepository.findByTagId(currentTagId);
-            if (tagOptional.isEmpty()) {
-                break;
-            }
-            currentTagId = tagOptional.get().getParentTag();
+            // 缺失标签和没有父级的根节点都在当前标签处结束继承。
+            currentTagId = organizationTagRepository.findParentTagByTagId(currentTagId).orElse(null);
         }
     }
 

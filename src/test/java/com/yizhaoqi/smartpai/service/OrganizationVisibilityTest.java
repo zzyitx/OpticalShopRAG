@@ -1,7 +1,6 @@
 package com.yizhaoqi.smartpai.service;
 
 import com.yizhaoqi.smartpai.controller.PermissionAdminController;
-import com.yizhaoqi.smartpai.model.OrganizationTag;
 import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,10 +46,7 @@ class OrganizationVisibilityTest {
         member.setRole(User.Role.USER);
         member.setOrgTags("TEAM");
         when(users.findById(42L)).thenReturn(Optional.of(member));
-        OrganizationTag team = new OrganizationTag();
-        team.setTagId("TEAM");
-        team.setParentTag("PARENT");
-        when(organizations.findByTagId("TEAM")).thenReturn(Optional.of(team));
+        when(organizations.findParentTagByTagId("TEAM")).thenReturn(Optional.of("PARENT"));
         when(redis.opsForList()).thenReturn(lists);
         when(lists.range("user:effective_org_tags:member", 0, -1)).thenReturn(List.of("OLD"));
     }
@@ -60,6 +56,19 @@ class OrganizationVisibilityTest {
         documents.getAccessibleFiles("42", "OLD");
         verify(files).findAccessibleFilesWithTags(eq("42"), argThat(actual ->
                 Set.copyOf(actual).equals(Set.of("DEFAULT", "TEAM", "PARENT"))));
+    }
+
+    @Test
+    void readsParentsAgainAfterRevocationAndOnlyInheritsFromExplicitDefault() {
+        User member = users.findById(42L).orElseThrow();
+        when(organizations.findParentTagByTagId("DEFAULT")).thenReturn(Optional.of("ROOT"));
+        assertThat(tags.getUserEffectiveOrgTags(member)).containsExactly("TEAM", "PARENT", "DEFAULT");
+
+        when(organizations.findParentTagByTagId("TEAM")).thenReturn(Optional.empty());
+        assertThat(tags.getUserEffectiveOrgTags(member)).containsExactly("TEAM", "DEFAULT");
+
+        member.setOrgTags("DEFAULT,TEAM");
+        assertThat(tags.getUserEffectiveOrgTags(member)).containsExactly("DEFAULT", "ROOT", "TEAM");
     }
 
     @ParameterizedTest
