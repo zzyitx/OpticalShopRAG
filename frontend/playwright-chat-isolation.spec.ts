@@ -1,9 +1,12 @@
 import type { Buffer } from 'node:buffer';
 import process from 'node:process';
-import type { Page, WebSocketRoute } from '@playwright/test';
+import type { Page, Route, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
-test.use({ baseURL: 'http://127.0.0.1:9527', channel: process.env.PLAYWRIGHT_CHANNEL });
+test.use({
+  baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL || 'http://127.0.0.1:9527',
+  channel: process.env.PLAYWRIGHT_CHANNEL
+});
 
 async function openChat(page: Page) {
   const outgoing: (string | Buffer)[] = [];
@@ -55,6 +58,53 @@ async function openChat(page: Page) {
 }
 
 const generation = { generationId: 'run-A', conversationId: 'A' };
+
+async function openPendingSnapshot(page: Page) {
+  const chat = await openChat(page);
+  const endpoint = '**/chat/generation/run-A';
+  const reads: Route[] = [];
+  await page.route(endpoint, route => {
+    reads.push(route);
+  });
+  const respond = async (index: number, status: string) => {
+    const finished = page.waitForResponse(endpoint);
+    const data = { ...generation, status, content: '快照回答' };
+    await reads[index].fulfill({ json: { code: 200, data } });
+    await (await finished).finished();
+  };
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await chat.send();
+  chat.frame({ type: 'start', ...generation });
+  chat.frame({ type: 'chunk', ...generation, chunk: '正在回答' });
+  await expect(page.getByText('正在回答', { exact: true })).toBeVisible();
+  await page.clock.runFor(8000);
+  await expect.poll(() => reads.length).toBe(1);
+  return { chat, reads, respond };
+}
+
+test('生成快照未返回时只查一次，仍在生成时下一拍继续查询', async ({ page }) => {
+  const { chat, reads, respond } = await openPendingSnapshot(page);
+  await page.clock.runFor(6000);
+  expect(reads).toHaveLength(1);
+  await respond(0, 'STREAMING');
+  await page.clock.runFor(2000);
+  await expect.poll(() => reads.length).toBe(2);
+  await respond(1, 'COMPLETED');
+  await expect(page.getByText('快照回答', { exact: true })).toBeVisible();
+  expect(chat.errors).toEqual([]);
+});
+
+test('输入框卸载后忽略迟到的生成快照', async ({ page }) => {
+  const { chat, respond } = await openPendingSnapshot(page);
+  await page.goto('/#/chat?preview=reference');
+  await expect(chat.input).toHaveCount(0);
+  await respond(0, 'COMPLETED');
+  await page.goto('/#/chat');
+  await expect(chat.input).toBeVisible();
+  await expect(page.getByText('正在回答', { exact: true })).toBeVisible();
+  expect(chat.errors).toEqual([]);
+});
 
 test('切换后旧会话分片和完成帧不得改写新会话', async ({ page }) => {
   const chat = await openChat(page);
