@@ -18,17 +18,25 @@ public interface StoreOutboundOrderRepository extends JpaRepository<StoreOutboun
     @Query("select orders from StoreOutboundOrder orders where orders.id = :id")
     Optional<StoreOutboundOrder> findByIdForUpdate(@Param("id") Long id);
 
+    /** 列表只读单据摘要，避免加载出库单实体时逐单读取明细。 */
     @Query("""
-            select orders from StoreOutboundOrder orders
+            select orders.id as id, orders.orderNo as orderNo, orders.status as status
+            from StoreOutboundOrder orders
             where (:orderNo is null or lower(orders.orderNo) = lower(:orderNo))
               and (:status is null or orders.status = :status)
               and (:startAt is null or orders.createdAt >= :startAt)
               and (:endAt is null or orders.createdAt < :endAt)
             order by orders.createdAt desc, orders.id desc
             """)
-    List<StoreOutboundOrder> searchOrders(@Param("orderNo") String orderNo,
-                                          @Param("status") StoreOutboundOrder.OutboundStatus status,
-                                          @Param("startAt") LocalDateTime startAt,
-                                          @Param("endAt") LocalDateTime endAt,
-                                          Pageable pageable);
+    List<OrderSummary> searchOrders(@Param("orderNo") String orderNo,
+                                    @Param("status") StoreOutboundOrder.OutboundStatus status,
+                                    @Param("startAt") LocalDateTime startAt,
+                                    @Param("endAt") LocalDateTime endAt,
+                                    Pageable pageable);
+
+    interface OrderSummary {
+        Long getId();
+        String getOrderNo();
+        StoreOutboundOrder.OutboundStatus getStatus();
+    }
 }
