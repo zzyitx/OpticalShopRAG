@@ -12,6 +12,11 @@ public interface RolePermissionRepository extends JpaRepository<RolePermission, 
 
     List<RolePermission> findByRoleId(Long roleId);
 
+    List<RolePermissionCode> findCodesByRoleIdIn(Collection<Long> roleIds);
+
+    record RolePermissionCode(Long roleId, String permissionCode) {
+    }
+
     void deleteByRoleId(Long roleId);
 
     @Query("select distinct rp.permissionCode from RolePermission rp where rp.roleId in :roleIds")
