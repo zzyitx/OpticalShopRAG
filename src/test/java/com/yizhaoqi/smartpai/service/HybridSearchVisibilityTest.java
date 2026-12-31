@@ -61,17 +61,27 @@ class HybridSearchVisibilityTest {
         staleHit.setFileMd5("stale");
         EsDocument sharedHit = new EsDocument();
         sharedHit.setFileMd5("shared");
+        sharedHit.setChunkId(7);
+        sharedHit.setTextContent("PDF 正文");
+        sharedHit.setPageNumber(3);
+        sharedHit.setAnchorText("定位文字");
+        // 旧分块没有页码和锚点，仍需按原顺序返回。
+        EsDocument legacyHit = new EsDocument();
+        legacyHit.setFileMd5("shared");
+        legacyHit.setChunkId(8);
+        legacyHit.setTextContent("旧分块");
         FileUploadRepository uploads = mock(FileUploadRepository.class);
         when(uploads.findByFileMd5In(List.of("stale", "shared"))).thenReturn(List.of(
-                upload("stale", "hidden.pdf", false),
-                upload("shared", "private-alias.pdf", false),
-                upload("shared", "visible.pdf", true)));
+                upload("stale", "hidden.pdf", "other", false),
+                upload("shared", "private-alias.pdf", "other", false),
+                upload("shared", "visible.pdf", "publisher", true)));
         ReflectionTestUtils.setField(search, "fileUploadRepository", uploads);
         SearchResponse<EsDocument> response = SearchResponse.of(r -> r.took(1).timedOut(false)
                 .shards(s -> s.total(1).successful(1).failed(0))
-                .hits(h -> h.total(t -> t.value(2).relation(TotalHitsRelation.Eq))
+                .hits(h -> h.total(t -> t.value(3).relation(TotalHitsRelation.Eq))
                         .hits(hit -> hit.index("knowledge_base").id("1").score(1d).source(staleHit))
-                        .hits(hit -> hit.index("knowledge_base").id("2").score(1d).source(sharedHit))));
+                        .hits(hit -> hit.index("knowledge_base").id("2").score(1d).source(sharedHit))
+                        .hits(hit -> hit.index("knowledge_base").id("3").score(0.8d).source(legacyHit))));
         when(transport.performRequest(any(SearchRequest.class), any(), any())).thenAnswer(invocation -> {
             requests.add(invocation.getArgument(0));
             if (failHybrid && requests.size() == 1) {
@@ -82,9 +92,18 @@ class HybridSearchVisibilityTest {
         ReflectionTestUtils.setField(search, "esClient", new ElasticsearchClient(transport));
 
         List<SearchResult> results = member ? search.searchWithPermission("sample", "42", 3) : search.search("sample", 3);
-        assertThat(results).extracting(SearchResult::getFileName).containsExactly("visible.pdf");
+        String mode = vector && !failHybrid ? "HYBRID" : "TEXT_ONLY";
+        String owner = member ? "publisher" : null;
+        String org = member ? "OTHER" : null;
+        assertThat(results).containsExactly(
+                new SearchResult("shared", 7, "PDF 正文", 1d, owner, org, true, "visible.pdf", 3, "定位文字", mode, "PDF 正文"),
+                new SearchResult("shared", 8, "旧分块", 0.8d, owner, org, true, "visible.pdf", null, null, mode, "旧分块"));
 
-        assertThat(requests).hasSize(failHybrid ? 2 : 1);
+        assertThat(requests).hasSize(failHybrid ? 2 : 1).allSatisfy(request -> {
+            assertThat(request.source()).isNotNull();
+            assertThat(request.source().filter().includes()).containsExactlyInAnyOrder(
+                    "fileMd5", "chunkId", "textContent", "pageNumber", "anchorText");
+        });
         JsonNode body = new ObjectMapper().readTree(JsonpUtils.toJsonString(requests.get(0), new JacksonJsonpMapper()));
         JsonNode filter = body.at("/query/bool/filter/0");
         assertThat(filter.isMissingNode()).isFalse();
@@ -114,10 +133,10 @@ class HybridSearchVisibilityTest {
         }
     }
 
-    private FileUpload upload(String md5, String name, boolean published) {
+    private FileUpload upload(String md5, String name, String owner, boolean published) {
         FileUpload upload = new FileUpload();
         upload.setFileMd5(md5);
-        upload.setUserId("other");
+        upload.setUserId(owner);
         upload.setOrgTag("OTHER");
         upload.setPublic(published);
         upload.setFileName(name);

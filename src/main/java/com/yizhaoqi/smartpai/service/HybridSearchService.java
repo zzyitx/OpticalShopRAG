@@ -15,6 +15,7 @@ import co.elastic.clients.elasticsearch.core.SearchResponse;
 import co.elastic.clients.elasticsearch.core.search.Hit;
 import co.elastic.clients.elasticsearch.core.search.Rescore;
 import co.elastic.clients.elasticsearch.core.search.RescoreQuery;
+import co.elastic.clients.elasticsearch.core.search.SourceConfig;
 import com.yizhaoqi.smartpai.client.EmbeddingClient;
 import com.yizhaoqi.smartpai.entity.EsDocument;
 import com.yizhaoqi.smartpai.entity.SearchResult;
@@ -50,6 +51,9 @@ public class HybridSearchService {
     private static final double RESCORE_QUERY_WEIGHT = 0.2d;
     private static final double RESCORE_BM25_WEIGHT = 1.0d;
     private static final double TEXT_ONLY_MIN_SCORE = 0.3d;
+    // 检索结果只需分块标识、正文和引用位置。可见性由查询和 MySQL 复核，文档向量无需回传。
+    private static final SourceConfig SEARCH_RESULT_SOURCE = SourceConfig.of(source -> source.filter(filter ->
+            filter.includes("fileMd5", "chunkId", "textContent", "pageNumber", "anchorText")));
 
     @Autowired
     private ElasticsearchClient esClient;
@@ -216,6 +220,7 @@ public class HybridSearchService {
 
         return new SearchRequest.Builder()
                 .index(KNOWLEDGE_INDEX)
+                .source(SEARCH_RESULT_SOURCE)
                 .size(topK)
                 .query(textQuery)
                 .knn(knnQuery)
@@ -226,6 +231,7 @@ public class HybridSearchService {
     private SearchRequest buildFallbackTextSearchRequest(int topK, Query textQuery, boolean hasOwner) {
         SearchRequest.Builder builder = new SearchRequest.Builder()
                 .index(KNOWLEDGE_INDEX)
+                .source(SEARCH_RESULT_SOURCE)
                 .size(topK)
                 .query(textQuery);
         if (hasOwner) {
