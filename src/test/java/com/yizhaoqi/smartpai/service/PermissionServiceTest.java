@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -44,6 +45,7 @@ class PermissionServiceTest {
 
         assertThat(permissionService.hasPermission(admin, "store.sales-bill.template.download")).isTrue();
         assertThat(permissionService.getEffectivePermissions(admin)).containsExactly(PermissionService.ALL_PERMISSIONS);
+        verifyNoInteractions(userBusinessRoleRepository, rolePermissionRepository, userPermissionOverrideRepository);
     }
 
     @Test

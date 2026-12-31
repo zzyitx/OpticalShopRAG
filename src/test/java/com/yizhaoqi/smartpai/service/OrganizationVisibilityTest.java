@@ -32,7 +32,8 @@ class OrganizationVisibilityTest {
     @Mock FileUploadRepository files;
     @Mock UserBusinessRoleRepository roles;
     @Mock UserPermissionOverrideRepository overrides;
-    @Mock PermissionService permissions;
+    @Mock RolePermissionRepository rolePermissions;
+    @InjectMocks PermissionService permissions;
     @InjectMocks OrgTagCacheService tags;
     @InjectMocks UserService userService;
     @InjectMocks DocumentService documents;
@@ -67,7 +68,7 @@ class OrganizationVisibilityTest {
     void authorizationClearsAllThreeLegacyKeysOnlyAfterCommit(boolean commit) {
         when(organizations.existsByTagId("TEAM")).thenReturn(true);
         PermissionAdminController controller = new PermissionAdminController(mock(PermissionRepository.class),
-                mock(BusinessRoleRepository.class), mock(RolePermissionRepository.class), roles, overrides, users, permissions, tags, userService);
+                mock(BusinessRoleRepository.class), rolePermissions, roles, overrides, users, permissions, tags, userService);
         TransactionSynchronizationManager.initSynchronization();
         try {
             controller.updateUserAuthorization(42L, new PermissionAdminController.UserAuthorizationRequest(

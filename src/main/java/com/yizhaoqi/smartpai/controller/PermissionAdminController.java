@@ -111,11 +111,12 @@ public class PermissionAdminController {
     @GetMapping("/users/{userId}")
     public ResponseEntity<?> userAuthorization(@PathVariable Long userId) {
         User user = findUser(userId);
+        var details = permissionService.getPermissionDetails(user);
         return success(Map.of(
                 "userId", userId,
-                "roleIds", userBusinessRoleRepository.findRoleIdsByUserId(userId),
-                "overrides", userPermissionOverrideRepository.findByUserId(userId),
-                "effectivePermissions", permissionService.getEffectivePermissions(user),
+                "roleIds", details.roleIds(),
+                "overrides", details.overrides(),
+                "effectivePermissions", details.effectivePermissions(),
                 "orgTags", user.getOrgTags() == null ? "" : user.getOrgTags(),
                 "primaryOrg", user.getPrimaryOrg() == null ? "" : user.getPrimaryOrg()
         ));
