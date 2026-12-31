@@ -4,7 +4,6 @@ import com.yizhaoqi.smartpai.model.BusinessRole;
 import com.yizhaoqi.smartpai.model.Permission;
 import com.yizhaoqi.smartpai.model.RolePermission;
 import com.yizhaoqi.smartpai.model.User;
-import com.yizhaoqi.smartpai.model.UserBusinessRole;
 import com.yizhaoqi.smartpai.repository.BusinessRoleRepository;
 import com.yizhaoqi.smartpai.repository.PermissionRepository;
 import com.yizhaoqi.smartpai.repository.RolePermissionRepository;
@@ -22,6 +21,7 @@ import java.util.List;
 public class PermissionCatalogInitializer implements CommandLineRunner {
 
     public static final String DEFAULT_RAG_ROLE = "DEFAULT_RAG_USER";
+    private static final int ASSIGNMENT_BATCH_SIZE = 256;
 
     private final PermissionRepository permissionRepository;
     private final BusinessRoleRepository businessRoleRepository;
@@ -65,19 +65,15 @@ public class PermissionCatalogInitializer implements CommandLineRunner {
                 seed("system.user.manage", "system", "用户管理", "manage", "管理用户"),
                 seed("system.permission.manage", "system", "权限中心", "manage", "管理角色和权限")
         );
+        // 在首次一致性读之前用唯一键锁定默认角色，串行化 MySQL 多实例启动时的权限补齐。
+        businessRoleRepository.ensureSystemRole(DEFAULT_RAG_ROLE, "默认 RAG 用户");
+        BusinessRole defaultRole = businessRoleRepository.findByCode(DEFAULT_RAG_ROLE).orElseThrow();
         catalog.forEach(this::savePermission);
 
-        BusinessRole defaultRole = businessRoleRepository.findByCode(DEFAULT_RAG_ROLE).orElseGet(() -> {
-            BusinessRole role = new BusinessRole();
-            role.setCode(DEFAULT_RAG_ROLE);
-            role.setName("默认 RAG 用户");
-            role.setSystemRole(true);
-            return businessRoleRepository.save(role);
-        });
-
         List<String> defaultPermissions = List.of("rag.chat.use", "rag.knowledge-base.view", "rag.knowledge-base.upload");
+        List<RolePermission> assignedPermissions = rolePermissionRepository.findByRoleId(defaultRole.getId());
         for (String code : defaultPermissions) {
-            boolean exists = rolePermissionRepository.findByRoleId(defaultRole.getId()).stream()
+            boolean exists = assignedPermissions.stream()
                     .anyMatch(item -> code.equals(item.getPermissionCode()));
             if (!exists) {
                 RolePermission rolePermission = new RolePermission();
@@ -87,16 +83,12 @@ public class PermissionCatalogInitializer implements CommandLineRunner {
             }
         }
 
-        // 只补齐没有任何业务角色的用户，重启不得扩大自定义角色的权限。
-        userRepository.findAll().stream()
-                .filter(user -> user.getRole() == User.Role.USER)
-                .filter(user -> !userBusinessRoleRepository.existsByUserId(user.getId()))
-                .forEach(user -> {
-                    UserBusinessRole assignment = new UserBusinessRole();
-                    assignment.setUserId(user.getId());
-                    assignment.setRoleId(defaultRole.getId());
-                    userBusinessRoleRepository.save(assignment);
-                });
+        // 无锁筛选缺少角色的普通用户，只有存在候选时才分批写入，限制单条 SQL 的参数量。
+        List<Long> ids = userRepository.findIdsWithoutBusinessRole(User.Role.USER);
+        for (int start = 0; start < ids.size(); start += ASSIGNMENT_BATCH_SIZE) {
+            int end = Math.min(start + ASSIGNMENT_BATCH_SIZE, ids.size());
+            userBusinessRoleRepository.assignIfUnassigned(ids.subList(start, end), User.Role.USER, defaultRole.getId());
+        }
     }
 
     private void savePermission(PermissionSeed seed) {
