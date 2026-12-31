@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -177,8 +178,15 @@ public class ConversationService {
 
     public List<Map<String, Object>> getMessagesByConversationId(Long userId, String conversationId,
                                                                 LocalDateTime startDate, LocalDateTime endDate) {
-        requireOwnedSession(userId, conversationId);
-        return toMessageHistory(conversationRepository.findSessionHistory(userId, conversationId, startDate, endDate), false);
+        var rows = conversationRepository.findSessionHistory(userId, conversationId, startDate, endDate);
+        if (rows.isEmpty()) {
+            throw new CustomException("对话不存在", HttpStatus.NOT_FOUND);
+        }
+        // 本人的空会话或时间范围内没有消息时，左连接仍返回一行，消息为空。
+        return toMessageHistory(rows.stream()
+                .map(ConversationRepository.SessionHistoryRow::conversation)
+                .filter(Objects::nonNull)
+                .toList(), false);
     }
 
     public List<Conversation> getConversations(String username, LocalDateTime startDate, LocalDateTime endDate) {
