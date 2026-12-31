@@ -18,10 +18,12 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -73,7 +75,7 @@ class SafetyMySqlIntegrationTest {
     void migrateAndValidateProductionEntities() throws Exception {
         schemaUrl = createSchema();
         var migrated = flyway(schemaUrl, false).migrate();
-        assertEquals(3, migrated.migrationsExecuted, "空库必须实际执行 V1 至 V3");
+        assertEquals(4, migrated.migrationsExecuted, "空库必须实际执行 V1 至 V4");
         // 只装配生产实体、真实仓库及库存服务，不扫描测试实体或启动外部消息/对象存储服务。
         context = new SpringApplicationBuilder(DatabaseConfiguration.class)
                 .web(WebApplicationType.NONE)
@@ -111,7 +113,7 @@ class SafetyMySqlIntegrationTest {
                 SELECT COUNT(*) FROM information_schema.tables
                 WHERE table_schema=DATABASE() AND table_name <> 'flyway_schema_history'
                 """, Integer.class));
-        assertEquals(List.of("1", "2", "3"), jdbc.queryForList(
+        assertEquals(List.of("1", "2", "3", "4"), jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank", String.class));
         assertEquals(0, flyway(schemaUrl, false).migrate().migrationsExecuted, "重启不能重放迁移");
         assertTrue(flyway(schemaUrl, false).validateWithResult().validationSuccessful);
@@ -123,13 +125,18 @@ class SafetyMySqlIntegrationTest {
         Flyway.configure().dataSource(url, user, password).target("1").load().migrate();
         JdbcTemplate legacy = jdbc(url);
         legacy.update(ledgerInsert(false), "legacy", "INBOUND_ORDER", null);
+        legacy.update("""
+                INSERT INTO file_upload (file_md5, user_id, status, total_size, is_public, actual_chunk_count)
+                VALUES ('old', 'alice', 1, 100, 0, 0)
+                """);
         legacy.execute("DROP TABLE flyway_schema_history");
         assertThrows(org.flywaydb.core.api.FlywayException.class, () -> flyway(url, false).migrate(),
                 "未审核的非空库必须拒绝自动接管");
-        assertEquals(2, flyway(url, true).migrate().migrationsExecuted);
-        assertEquals(List.of("1 BASELINE", "2 SQL", "3 SQL"), legacy.queryForList(
+        assertEquals(3, flyway(url, true).migrate().migrationsExecuted);
+        assertEquals(List.of("1 BASELINE", "2 SQL", "3 SQL", "4 SQL"), legacy.queryForList(
                 "SELECT CONCAT(version, ' ', type) FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank",
                 String.class));
+        assertEquals("COMPLETED", legacy.queryForObject("SELECT vectorization_status FROM file_upload", String.class));
         assertEquals(1, legacy.queryForObject(
                 "SELECT COUNT(*) FROM store_inventory_ledger WHERE source_item_id IS NULL", Integer.class));
         assertEquals(0, flyway(url, false).migrate().migrationsExecuted);
@@ -173,6 +180,146 @@ class SafetyMySqlIntegrationTest {
                 WHERE file_md5='shared' AND user_id='alice' ORDER BY chunk_id
                 """, Integer.class));
         assertEquals(0, v3.migrate().migrationsExecuted, "V3 重启不能重建索引");
+    }
+
+    @Test
+    void v4BackfillsOnlyCompletedUploadsWithEvidenceAndPreservesEveryOtherColumn() throws Exception {
+        String url = createV3Schema();
+        JdbcTemplate db = jdbc(url);
+        db.update("""
+                INSERT INTO file_upload (file_md5, user_id, total_size, is_public, status, vectorization_status,
+                  actual_embedding_tokens, actual_chunk_count, estimated_embedding_tokens, estimated_chunk_count)
+                VALUES ('tokens',  'a', 1, 0, 1, NULL,          0, NULL,    4,    2),
+                       ('chunks',  'a', 2, 0, 1, NULL,       NULL,    0, NULL, NULL),
+                       ('shared',  'a', 3, 1, 1, NULL,       NULL, NULL,   10, NULL),
+                       ('shared',  'b', 4, 0, 1, NULL,       NULL, NULL,    0, NULL),
+                       ('missing', 'a', 5, 0, 1, NULL,       NULL, NULL, NULL,    0),
+                       ('bare',    'a', 6, 0, 1, NULL,       NULL, NULL, NULL, NULL),
+                       ('shared',  'c', 7, 0, 1, NULL,       NULL, NULL, NULL, NULL),
+                       ('unseen',  'a', 8, 0, 1, NULL,       NULL, NULL, NULL, NULL),
+                       ('upload',  'a', 9, 0, 0, NULL,          1, NULL, NULL, NULL),
+                       ('merge',   'a', 9, 0, 2, NULL,       NULL, NULL, NULL,    1),
+                       ('unknown', 'a', 9, 0, 9, NULL,          1, NULL, NULL, NULL),
+                       ('pending', 'a', 9, 0, 1, 'PENDING',     1, NULL, NULL, NULL),
+                       ('busy',    'a', 9, 0, 1, 'PROCESSING',  1, NULL, NULL, NULL),
+                       ('done',    'a', 9, 0, 1, 'COMPLETED',NULL, NULL,    1, NULL),
+                       ('failed',  'a', 9, 0, 1, 'FAILED',      1, NULL, NULL, NULL),
+                       ('custom',  'a', 9, 0, 1, 'CUSTOM',      1, NULL, NULL, NULL),
+                       ('blank',   'a', 9, 0, 1, '',            1, NULL, NULL, NULL)
+                """);
+        db.update("""
+                UPDATE file_upload SET vectorization_error_message='旧信息', org_tag='team', file_name='test.txt',
+                  created_at='2025-01-01 12:34:56.123456', merged_at='2025-01-02 12:34:56.789012'
+                """);
+        db.update("""
+                INSERT INTO document_vectors (file_md5, user_id, chunk_id, is_public)
+                VALUES ('tokens', 'a', 1, 0), ('shared', 'a', 1, 1), ('shared', 'a', 1, 1), ('bare', 'a', 1, 0)
+                """);
+        String uploads = "SELECT * FROM file_upload ORDER BY id";
+        String vectors = "SELECT * FROM document_vectors ORDER BY vector_id";
+        String history = "SELECT * FROM flyway_schema_history WHERE version IN ('1','2','3') ORDER BY installed_rank";
+        var expected = db.queryForList(uploads);
+        var oldVectors = db.queryForList(vectors);
+        var oldHistory = db.queryForList(history);
+        // 仅前六行有足够证据。实际用量优先于切片，切片优先于估算，重复切片只算存在。
+        for (var row : expected.subList(0, 6)) {
+            switch (row.get("file_md5") + "/" + row.get("user_id")) {
+                case "tokens/a", "chunks/a" -> {
+                    row.put("vectorization_status", "COMPLETED");
+                    row.put("vectorization_error_message", null);
+                }
+                case "shared/a", "bare/a" -> {
+                    row.put("vectorization_status", "COMPLETED");
+                    row.put("vectorization_error_message", "历史数据未统计实际 Tokens，可按需重试以回写实际向量化结果");
+                }
+                case "shared/b", "missing/a" -> {
+                    row.put("vectorization_status", "FAILED");
+                    row.put("vectorization_error_message", "历史向量化结果缺失，可点击重试向量化重新处理");
+                }
+                default -> fail("未列明的回填用例");
+            }
+        }
+
+        assertEquals(1, flyway(url, false).migrate().migrationsExecuted);
+        assertEquals(expected, db.queryForList(uploads));
+        assertEquals(oldVectors, db.queryForList(vectors));
+        assertEquals(oldHistory, db.queryForList(history));
+        assertEquals(0, flyway(url, false).migrate().migrationsExecuted);
+        // 直接重放同一 SQL，独立验证语句幂等性，避免仅测试 Flyway 的版本跳过机制。
+        new ResourceDatabasePopulator(false, false, "UTF-8", new ClassPathResource(
+                "db/migration/V4__backfill_legacy_vectorization_status.sql")).execute(db.getDataSource());
+        assertEquals(expected, db.queryForList(uploads));
+    }
+
+    @Test
+    void v4ChecksTheCurrentRowAfterWaitingForAnUploadLock() throws Exception {
+        String url = createV3Schema();
+        JdbcTemplate db = jdbc(url);
+        db.update("""
+                INSERT INTO file_upload (file_md5, user_id, total_size, is_public, status, actual_embedding_tokens)
+                VALUES ('processing', 'a', 1, 0, 1, 10), ('merging', 'a', 1, 0, 1, 10)
+                """);
+        var executor = Executors.newSingleThreadExecutor();
+        try (var connection = DriverManager.getConnection(url, user, password);
+             var writer = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            writer.executeUpdate("""
+                    UPDATE file_upload SET vectorization_error_message='新写入',
+                      vectorization_status=IF(file_md5='processing', 'PROCESSING', NULL),
+                      status=IF(file_md5='merging', 2, 1)
+                    """);
+            var migration = executor.submit(() -> flyway(url, false).migrate());
+            boolean waiting = false;
+            for (int i = 0; i < 100 && !migration.isDone(); i++) {
+                waiting = db.queryForObject("""
+                        SELECT EXISTS(SELECT 1 FROM performance_schema.data_locks
+                          WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME='file_upload' AND LOCK_STATUS='WAITING')
+                        """, Boolean.class);
+                if (waiting) break;
+                Thread.sleep(50);
+            }
+            assertTrue(waiting, "确认 V4 实际等待旧写事务的行锁");
+            connection.commit();
+            assertEquals(1, migration.get(15, TimeUnit.SECONDS).migrationsExecuted);
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(15, TimeUnit.SECONDS));
+        }
+        assertEquals(List.of("processing/1/PROCESSING/新写入", "merging/2/NULL/新写入"), db.queryForList("""
+                SELECT CONCAT(file_md5, '/', status, '/', IFNULL(vectorization_status, 'NULL'), '/',
+                              vectorization_error_message) FROM file_upload ORDER BY id
+                """, String.class));
+    }
+
+    @Test
+    void v4DoesNotLeavePartialStatusChangesWhenTheSecondUpdateFails() throws Exception {
+        String url = createV3Schema();
+        JdbcTemplate db = jdbc(url);
+        db.update("""
+                INSERT INTO file_upload (file_md5, user_id, total_size, is_public, status,
+                  actual_embedding_tokens, estimated_chunk_count, vectorization_error_message)
+                VALUES ('actual', 'a', 1, 0, 1, 10, NULL, '旧信息'), ('estimate', 'a', 1, 0, 1, NULL, 1, '旧信息')
+                """);
+        db.execute("""
+                CREATE TRIGGER fail_second BEFORE UPDATE ON file_upload FOR EACH ROW
+                BEGIN
+                    SET @updated_rows = COALESCE(@updated_rows, 0) + 1;
+                    IF @updated_rows = 2 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test second row'; END IF;
+                END
+                """);
+        String query = "SELECT * FROM file_upload ORDER BY id";
+        var before = db.queryForList(query);
+        var failure = assertThrows(org.flywaydb.core.api.FlywayException.class, () -> flyway(url, false).migrate());
+        assertTrue(failure.getMessage().contains("test second row"), failure::getMessage);
+        assertEquals(before, db.queryForList(query));
+        assertEquals(0, db.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version='4' AND success=1", Integer.class));
+    }
+
+    private String createV3Schema() throws Exception {
+        String url = createSchema();
+        Flyway.configure().dataSource(url, user, password).target("3").load().migrate();
+        return url;
     }
 
     @Test

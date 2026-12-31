@@ -176,11 +176,17 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
             fileUpload.setFileMd5(fileMd5);
             fileUpload.setFileName(fileName);
             fileUpload.setTotalSize(totalSize);
-            fileUpload.setStatus(1);
+            fileUpload.setStatus(FileUpload.STATUS_COMPLETED);
             fileUpload.setUserId(ownerUserId);
             fileUpload.setOrgTag(bootstrapOrgTag);
             fileUpload.setPublic(bootstrapPublic);
             fileUpload.setMergedAt(LocalDateTime.now());
+            // 内置导入在 Flyway 之后运行。vectorize 已拒绝空切片，成功后无需再次查询切片或回写用量。
+            if (fileUpload.getVectorizationStatus() == null) {
+                boolean hasUsage = fileUpload.getActualEmbeddingTokens() != null || fileUpload.getActualChunkCount() != null;
+                fileUpload.setVectorizationStatus(FileUpload.VECTORIZATION_STATUS_COMPLETED);
+                fileUpload.setVectorizationErrorMessage(hasUsage ? null : "历史数据未统计实际 Tokens，可按需重试以回写实际向量化结果");
+            }
             fileUploadRepository.save(fileUpload);
 
             logger.info("启动知识库文档导入完成: fileName={}, fileMd5={}", fileName, fileMd5);
