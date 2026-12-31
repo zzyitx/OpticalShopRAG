@@ -14,7 +14,11 @@ public interface StoreProductRepository extends JpaRepository<StoreProduct, Long
 
     Optional<StoreProduct> findBySku(String sku);
 
-    List<StoreProduct> findBySkuIn(Collection<String> skuList);
+    // 库存按 SKU 补名称，停用、下架的商品仍需显示原名。
+    List<ProductName> findNamesBySkuIn(Collection<String> skuList);
+
+    record ProductName(String sku, String name) {
+    }
 
     @Query("""
             select product from StoreProduct product

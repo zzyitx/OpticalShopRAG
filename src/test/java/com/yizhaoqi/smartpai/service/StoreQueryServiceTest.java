@@ -125,7 +125,8 @@ class StoreQueryServiceTest {
         StoreInventoryStock stock = stock("FRAME-A123", StoreInventoryStock.StockStatus.LOW_STOCK, 2, 5);
         when(stockRepository.searchStocks(eq(null), eq(StoreInventoryStock.StockStatus.LOW_STOCK), eq(true), any(Pageable.class)))
                 .thenReturn(List.of(stock));
-        when(productRepository.findBySkuIn(List.of("FRAME-A123"))).thenReturn(List.of(product("FRAME-A123", "A123 frame")));
+        when(productRepository.findNamesBySkuIn(List.of("FRAME-A123")))
+                .thenReturn(List.of(new StoreProductRepository.ProductName("FRAME-A123", "A123 frame")));
 
         StoreQueryService.QueryResult<StoreQueryService.InventoryView> result = service.queryInventory(
                 new StoreQueryService.InventoryQuery(null, StoreInventoryStock.StockStatus.LOW_STOCK, true, 10)
