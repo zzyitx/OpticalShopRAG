@@ -9,11 +9,14 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.Optional;
 
 public interface InviteCodeRepository extends JpaRepository<InviteCode, Long> {
 
     Optional<InviteCode> findByCode(String code);
+
+    boolean existsByCodeIn(Collection<String> codes);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select i from InviteCode i where i.code = :code")
