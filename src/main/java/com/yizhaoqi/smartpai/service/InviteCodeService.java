@@ -5,7 +5,6 @@ import com.yizhaoqi.smartpai.model.InviteCode;
 import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.InviteCodeRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -159,7 +158,8 @@ public class InviteCodeService {
 
     public Map<String, Object> list(Boolean enabled, int page, int size) {
         Pageable pageable = PageRequest.of(Math.max(0, page - 1), Math.max(1, size), Sort.by(Sort.Direction.DESC, "createdAt"));
-        Page<InviteCode> result = enabled == null ? inviteCodeRepository.findAll(pageable) : inviteCodeRepository.findByEnabled(enabled, pageable);
+        var result = enabled == null ? inviteCodeRepository.findAllBy(pageable)
+                : inviteCodeRepository.findByEnabled(enabled, pageable);
 
         return Map.of(
                 "records", result.getContent(),
