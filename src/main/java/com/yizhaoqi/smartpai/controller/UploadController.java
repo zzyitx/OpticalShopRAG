@@ -156,9 +156,9 @@ public class UploadController {
         
             uploadService.uploadChunk(fileMd5, chunkIndex, totalSize, fileName, file, orgTag, isPublic, userId);
             
-            List<Integer> uploadedChunks = uploadService.getUploadedChunks(fileMd5, userId);
-            int actualTotalChunks = uploadService.getTotalChunks(fileMd5, userId);
-            double progress = calculateProgress(uploadedChunks, actualTotalChunks);
+            UploadService.UploadProgress snapshot = uploadService.getUploadProgress(fileMd5, userId);
+            List<Integer> uploadedChunks = snapshot.uploadedChunks();
+            double progress = calculateProgress(uploadedChunks, snapshot.totalChunks());
             
             LogUtils.logBusiness("UPLOAD_CHUNK", userId, "分片上传成功: fileMd5=%s, fileName=%s, fileType=%s, chunkIndex=%d, 进度=%.2f%%", 
                     fileMd5, fileName, fileType, chunkIndex, progress);
@@ -218,8 +218,9 @@ public class UploadController {
             
             LogUtils.logBusiness("GET_UPLOAD_STATUS", "system", "获取文件上传状态: fileMd5=%s, fileName=%s, fileType=%s", fileMd5, fileName, fileType);
             
-            List<Integer> uploadedChunks = uploadService.getUploadedChunks(fileMd5, userId);
-            int totalChunks = uploadService.getTotalChunks(fileMd5, userId);
+            UploadService.UploadProgress snapshot = uploadService.getUploadProgress(fileMd5, userId);
+            List<Integer> uploadedChunks = snapshot.uploadedChunks();
+            int totalChunks = snapshot.totalChunks();
             double progress = calculateProgress(uploadedChunks, totalChunks);
             
             LogUtils.logBusiness("GET_UPLOAD_STATUS", "system", "文件上传状态: fileMd5=%s, fileName=%s, fileType=%s, 已上传=%d/%d, 进度=%.2f%%", 

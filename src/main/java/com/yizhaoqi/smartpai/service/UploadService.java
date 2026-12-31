@@ -336,6 +336,15 @@ public class UploadService {
      * @return 包含已上传分片索引的列表
      */
     public List<Integer> getUploadedChunks(String fileMd5, String userId) {
+        return getUploadProgress(fileMd5, userId).uploadedChunks();
+    }
+
+    public record UploadProgress(List<Integer> uploadedChunks, int totalChunks) {}
+
+    /**
+     * 位图解析和进度计算共用本次读取的服务端总数。合并时仍需重新核对数据库中的分片数量。
+     */
+    public UploadProgress getUploadProgress(String fileMd5, String userId) {
         logger.info("获取已上传分片列表 => fileMd5: {}, userId: {}", fileMd5, userId);
         List<Integer> uploadedChunks = new ArrayList<>();
         try {
@@ -344,7 +353,7 @@ public class UploadService {
             
             if (totalChunks == 0) {
                 logger.warn("文件总分片数为0 => fileMd5: {}, userId: {}", fileMd5, userId);
-                return uploadedChunks;
+                return new UploadProgress(uploadedChunks, totalChunks);
             }
             
             // 优化：一次性获取所有分片状态
@@ -361,7 +370,7 @@ public class UploadService {
                     logger.info("已从数据库回填Redis分片状态 => fileMd5: {}, userId: {}, 已上传数量: {}",
                               fileMd5, userId, dbUploadedChunks.size());
                 }
-                return dbUploadedChunks;
+                return new UploadProgress(dbUploadedChunks, totalChunks);
             }
 
             if (bitmapData.length == 0) {
@@ -370,7 +379,7 @@ public class UploadService {
                 if (!dbUploadedChunks.isEmpty()) {
                     backfillUploadedChunks(fileMd5, dbUploadedChunks, userId);
                 }
-                return dbUploadedChunks;
+                return new UploadProgress(dbUploadedChunks, totalChunks);
             }
 
             // 解析bitmap，找出已上传的分片
@@ -386,14 +395,14 @@ public class UploadService {
                     backfillUploadedChunks(fileMd5, dbUploadedChunks, userId);
                     logger.info("Redis无有效分片位，已从数据库回填 => fileMd5: {}, userId: {}, 已上传数量: {}",
                               fileMd5, userId, dbUploadedChunks.size());
-                    return dbUploadedChunks;
+                    return new UploadProgress(dbUploadedChunks, totalChunks);
                 }
-                return uploadedChunks;
+                return new UploadProgress(uploadedChunks, totalChunks);
             }
             
             logger.info("获取到已上传分片列表 => fileMd5: {}, userId: {}, 已上传数量: {}, 总分片数: {}, 优化方式: 一次性获取", 
                       fileMd5, userId, uploadedChunks.size(), totalChunks);
-            return uploadedChunks;
+            return new UploadProgress(uploadedChunks, totalChunks);
         } catch (Exception e) {
             logger.error("获取已上传分片列表失败 => fileMd5: {}, userId: {}, 错误: {}", fileMd5, userId, e.getMessage(), e);
             throw new RuntimeException("Failed to get uploaded chunks", e);
