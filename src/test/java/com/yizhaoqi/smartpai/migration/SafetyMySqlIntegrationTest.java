@@ -1,6 +1,7 @@
 package com.yizhaoqi.smartpai.migration;
 
 import com.yizhaoqi.smartpai.exception.CustomException;
+import com.yizhaoqi.smartpai.model.StoreInventoryStock;
 import com.yizhaoqi.smartpai.model.StoreProduct;
 import com.yizhaoqi.smartpai.repository.StoreInventoryStockRepository;
 import com.yizhaoqi.smartpai.service.StoreInventoryService;
@@ -326,6 +327,16 @@ class SafetyMySqlIntegrationTest {
                     null, "顾客", lookup, day, day, 10)).recordCount());
             long reads = sequentialReads() - before;
             assertTrue(reads < 32, "单条精确查询不应顺序读取整表或整段日期范围，实际读取 " + reads);
+
+            // 不带精确编号的查询允许扫过更多行，单独检查原有关键词、状态和手机号筛选。
+            assertEquals("Fráme-𐐀-41", queries.queryProducts(new StoreQueryService.ProductQuery(
+                    null, "RAME-𐐨-41", null, null, null, 10)).data().get(0).sku());
+            assertEquals(10, queries.queryInventory(new StoreQueryService.InventoryQuery(
+                    null, StoreInventoryStock.StockStatus.NORMAL, false, 10)).recordCount());
+            assertEquals(10, queries.querySalesBills(new StoreQueryService.SalesBillQuery(
+                    "TEST", null, "  ", day, day, 10)).recordCount());
+            assertEquals(0, queries.querySalesBills(new StoreQueryService.SalesBillQuery(
+                    "OTHER", null, null, day, day, 10)).recordCount());
         });
     }
 
