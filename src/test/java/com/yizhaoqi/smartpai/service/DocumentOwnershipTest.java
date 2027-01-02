@@ -33,6 +33,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.transaction.TestTransaction;
@@ -43,6 +44,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -115,6 +117,37 @@ class DocumentOwnershipTest {
         verify(minio).removeObject(argThat(arg -> arg.object().equals("chunks/" + MD5 + "/0")));
         verify(uploads).deleteFileMark(MD5, "1");
         verify(uploads).deleteFileMark(MD5, "2");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void cachedPdfStillChecksAccessAndIsInvalidatedOnlyAfterLastOwnerDeletesIt() {
+        FileUpload first = files.findByUserId("1").get(0);
+        first.setFileName("first.pdf");
+        first.setOrgTag(null);
+        FileUpload second = files.findByUserId("2").get(0);
+        second.setFileName("second.pdf");
+        files.flush();
+        String prefix = "preview:pdf:single-page:" + MD5 + ":";
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(prefix + "1")).thenReturn("AQID", "BAUG");
+        when(redis.keys(prefix + "*")).thenReturn(Set.of(prefix + "1"));
+
+        var allowed = controller.previewPdfPage(MD5, 1, "1", null, "1");
+        assertThat(allowed.getHeaders().getFirst("X-Preview-Cache")).isEqualTo("HIT");
+        assertThat((byte[]) allowed.getBody()).containsExactly(1, 2, 3);
+        assertThat(controller.previewPdfPage(MD5, 1, "2", null, "1").getStatusCode().value()).isEqualTo(404);
+        documents.deleteDocument(MD5, "1");
+        assertThat((byte[]) controller.previewPdfPage(MD5, 1, "2", null, "2").getBody()).containsExactly(1, 2, 3);
+        verify(values).get(prefix + "1");
+
+        documents.deleteDocument(MD5, "2");
+        verify(redis).delete(Set.of(prefix + "1"));
+        // 模拟重新上传同一摘要，旧本地页不能盖过 Redis 新回填的内容。
+        saveUpload("2");
+        assertThat(documents.getPdfSinglePagePreview(files.findByUserId("2").get(0), 1).content())
+                .containsExactly(4, 5, 6);
     }
 
     @Test
