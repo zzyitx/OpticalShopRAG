@@ -18,7 +18,6 @@ function handleCopy(content: string) {
   window.$message?.success('已复制');
 }
 
-const chatStore = useChatStore();
 const feedbackSubmitting = ref<Record<string, boolean>>({});
 
 function getMessageFeedbackKey(message: Api.Chat.Message) {
@@ -211,7 +210,6 @@ function processSourceLinks(text: string): string {
 }
 
 const content = computed(() => {
-  chatStore.scrollToBottom?.();
   const rawContent = props.msg.content ?? '';
 
   // 只对助手消息处理来源链接

@@ -1,7 +1,5 @@
 <script setup lang="ts">
-import { NScrollbar } from 'naive-ui';
-import { VueMarkdownItProvider } from '@/vendor/vue-markdown-shiki';
-import ChatMessage from './chat-message.vue';
+import MessageHistory from './message-history.vue';
 
 defineOptions({
   name: 'ChatList'
@@ -9,18 +7,6 @@ defineOptions({
 
 const chatStore = useChatStore();
 const { list, sessionId, conversationId, messagesLoading: loading } = storeToRefs(chatStore);
-const scrollbarRef = ref<InstanceType<typeof NScrollbar>>();
-
-watch(() => [...list.value], scrollToBottom);
-
-function scrollToBottom() {
-  setTimeout(() => {
-    scrollbarRef.value?.scrollBy({
-      top: 999999999999999,
-      behavior: 'auto'
-    });
-  }, 100);
-}
 
 const range = ref<[number, number] | null>(null);
 
@@ -43,10 +29,6 @@ function filterHistory(value: [number, number] | null) {
   range.value = value;
   chatStore.loadMessages(value);
 }
-
-onMounted(() => {
-  chatStore.scrollToBottom = scrollToBottom;
-});
 
 const showEmpty = computed(() => !loading.value && list.value.length === 0);
 </script>
@@ -81,21 +63,15 @@ const showEmpty = computed(() => !loading.value && list.value.length === 0);
         <div class="text-12px color-#bbb">在左侧选择一个对话，或点击「新对话」开始</div>
       </div>
 
-      <NScrollbar v-else ref="scrollbarRef" class="flex-1">
-        <NSpin :show="loading">
-          <div class="mx-auto max-w-[960px] w-full px-4">
-            <VueMarkdownItProvider>
-              <ChatMessage
-                v-for="(item, index) in list"
-                :key="index"
-                :msg="item"
-                :session-id="sessionId"
-                :retrieval-query-fallback="getRetrievalQueryFallback(index)"
-              />
-            </VueMarkdownItProvider>
-          </div>
-        </NSpin>
-      </NScrollbar>
+      <MessageHistory
+        v-else
+        class="flex-1"
+        content-class="mx-auto max-w-[960px] w-full px-4"
+        :messages="list"
+        :loading="loading"
+        :session-id="sessionId"
+        :query-for-message="getRetrievalQueryFallback"
+      />
     </div>
   </Suspense>
 </template>
