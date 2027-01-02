@@ -3,7 +3,7 @@ defineOptions({
   name: 'SearchDialog'
 });
 
-const loading = ref(false);
+const activeRequest = shallowRef<AbortController>();
 const visible = defineModel<boolean>('visible', { default: false });
 
 const { formRef, restoreValidation } = useNaiveForm();
@@ -28,30 +28,43 @@ function highlight(text: string) {
   return false;
 }
 
+function clearResults() {
+  activeRequest.value?.abort();
+  activeRequest.value = undefined;
+  patterns.value = [];
+  list.value = [];
+}
+
 async function search() {
-  loading.value = true;
+  // 条件或会话改变时会取消旧检索，剩余的在途请求只可能是重复提交。
+  if (activeRequest.value) return;
+  const controller = new AbortController();
+  activeRequest.value = controller;
+  const params = { ...model.value };
+  list.value = [];
   const { error, data } = await request<Api.KnowledgeBase.SearchResult[]>({
     url: 'search/hybrid',
-    params: model.value
+    params,
+    signal: controller.signal
   });
+  // 已失效的响应也不能结束下一次检索的加载状态。
+  if (controller.signal.aborted) return;
+  activeRequest.value = undefined;
   if (!error) {
     list.value = data;
-    patterns.value = [model.value.query];
+    patterns.value = [params.query];
   }
-  loading.value = false;
 }
 
 function reset() {
+  clearResults();
   model.value = createDefaultModel();
-  patterns.value = [];
-  list.value = [];
   restoreValidation();
 }
-watch(visible, () => {
-  if (visible.value) {
-    reset();
-  }
-});
+
+watch([() => model.value.query, () => model.value.topK], clearResults);
+watch([visible, () => store.userInfo.id, () => store.sessionVersion], reset);
+onBeforeUnmount(clearResults);
 </script>
 
 <template>
@@ -104,7 +117,7 @@ watch(visible, () => {
         </NFormItemGi>
       </NGrid>
     </NForm>
-    <NSpin :show="loading">
+    <NSpin :show="Boolean(activeRequest)">
       <NEmpty v-if="list.length === 0" description="暂无数据" class="py-100px" />
       <NScrollbar v-else class="max-h-500px">
         <NCard
