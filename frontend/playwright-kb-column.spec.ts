@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
-import type { Page } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
 test.use({
@@ -184,6 +184,112 @@ test('管理员翻页后预览、下载、重试、删除指向所选上传人',
   await row.getByRole('button', { name: '重试向量化' }).click();
   expect(new URL((await retry).url()).searchParams.get('ownerId')).toBe(shared.userId);
   await deleteFile(page, shared.fileName, shared.userId);
+});
+
+async function openSearch(page: Page) {
+  await page.route('https://**/*.css*', route => route.fulfill({ contentType: 'text/css', body: '' }));
+  await openLibrary(page);
+  const requests: Route[] = [];
+  // 保留每个检索响应，按测试指定的先后顺序返回，避免依赖网速。
+  await page.route('**/search/hybrid?*', route => {
+    requests.push(route);
+  });
+  const open = page.getByRole('button', { name: '检索知识库' });
+  await open.click();
+  const dialog = page.locator('.n-dialog');
+  const keyword = dialog.getByPlaceholder('请输入关键字');
+  const search = dialog.getByRole('button', { name: /^搜\s*索$/ });
+  async function submit(query: string) {
+    await keyword.fill(query);
+    const count = requests.length;
+    await search.click();
+    await expect.poll(() => requests.length).toBe(count + 1);
+    return requests[count];
+  }
+  return { open, dialog, keyword, search, requests, submit };
+}
+
+function replySearch(route: Route, name: string) {
+  const data = [{ fileName: name, textContent: name, score: 1 }];
+  return route.fulfill({ json: { code: 200, data } });
+}
+
+test('同一检索连点只请求一次，完成或失败后可再次提交', async ({ page }) => {
+  const { dialog, keyword, search, requests, submit } = await openSearch(page);
+  await keyword.fill('镜片');
+  await search.hover();
+  const box = await search.boundingBox();
+  const first = await submit('镜片');
+  await page.mouse.dblclick(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await replySearch(first, '初次.txt');
+  await expect(dialog).toContainText('来源：初次.txt');
+  expect(requests).toHaveLength(1);
+
+  const second = await submit('镜片');
+  await second.fulfill({ json: { code: 500, message: '检索暂时不可用' } });
+  await expect(page.getByText('检索暂时不可用')).toBeVisible();
+  await expect(dialog).not.toContainText('初次.txt');
+  await replySearch(await submit('镜片'), '重试.txt');
+  await expect(dialog).toContainText('来源：重试.txt');
+  expect(requests).toHaveLength(3);
+});
+
+test('改词和改条数均可直接检索，旧响应不会覆盖结果或提前结束加载', async ({ page }) => {
+  const { dialog, submit } = await openSearch(page);
+  const first = await submit('旧词');
+  const second = await submit('镜片');
+  await replySearch(first, '早到.txt');
+  expect(await first.request().response()).toBeNull();
+  await expect(dialog.locator('.n-spin')).toBeVisible();
+  const limit = dialog.locator('.n-input-number input');
+  await limit.fill('20');
+  await limit.press('Enter');
+  const latest = await submit('镜片');
+  expect(new URL(latest.request().url()).searchParams.get('topK')).toBe('20');
+  await replySearch(latest, '新结果.txt');
+  await expect(dialog).toContainText('来源：新结果.txt');
+  await replySearch(second, '迟到.txt');
+  expect(await second.request().response()).toBeNull();
+  await expect(dialog).toContainText('来源：新结果.txt');
+  await expect(dialog).not.toContainText('迟到.txt');
+});
+
+test('检索重置和关闭后取消旧请求，重开可搜同一关键字且没有旧错误提示', async ({ page }) => {
+  const { open, dialog, keyword, submit } = await openSearch(page);
+  const first = await submit('镜片');
+  await dialog.getByRole('button', { name: /^重\s*置$/ }).click();
+  await replySearch(first, '重置前.txt');
+  expect(await first.request().response()).toBeNull();
+  await expect(keyword).toHaveValue('');
+  await expect(dialog).not.toContainText('重置前.txt');
+  const second = await submit('镜片');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await open.click();
+  await expect(keyword).toHaveValue('');
+  await replySearch(await submit('镜片'), '重开.txt');
+  await expect(dialog).toContainText('来源：重开.txt');
+  await second.fulfill({ json: { code: 500, message: '关闭前的检索失败' } });
+  expect(await second.request().response()).toBeNull();
+  await expect(page.getByText('关闭前的检索失败')).toHaveCount(0);
+});
+
+test('同一知识库弹窗换号后清空条件并隔离旧账号的在途响应', async ({ page }) => {
+  const { dialog, keyword, submit } = await openSearch(page);
+  const first = await submit('镜片');
+  const member = { id: 84, username: 'next-user', role: 'USER', permissions: ['*'], orgTags: [] };
+  await page.route('**/users/me', route => route.fulfill({ json: { code: 200, data: member } }));
+  // 同路由切换参数会刷新资料，弹窗组件保持挂载。
+  await page.evaluate(() => {
+    location.hash = '#/knowledge-base?account=next';
+  });
+  await expect(page.getByRole('button', { name: member.username })).toBeVisible();
+  await expect(keyword).toHaveValue('');
+  await replySearch(await submit('镜片'), '新账号.txt');
+  await replySearch(first, '旧账号.txt');
+  expect(await first.request().response()).toBeNull();
+  await expect(dialog).toContainText('来源：新账号.txt');
+  await expect(dialog).not.toContainText('旧账号.txt');
 });
 
 async function openUploadDialog(page: Page) {
