@@ -45,8 +45,19 @@ public class StoreSalesBillController {
 
     @GetMapping
     @PreAuthorize("@permissionAuthorization.has(authentication, 'store.sales-bill.view')")
-    public ResponseEntity<?> listBills() {
-        return ResponseEntity.ok(success(storeSalesBillService.listBills()));
+    public ResponseEntity<?> listBills(@RequestParam(required = false) Integer page,
+                                       @RequestParam(required = false) Integer size) {
+        // 无分页参数的旧客户端仍依赖完整数组；传入任一参数即使用带总数的分页响应。
+        if (page == null && size == null) {
+            return ResponseEntity.ok(success(storeSalesBillService.listBills()));
+        }
+        try {
+            return ResponseEntity.ok(success(storeSalesBillService.listBillPage(page, size)));
+        } catch (CustomException ex) {
+            // 分页参数越界要保留业务状态码，避免外层过滤器将其转成 500。
+            return ResponseEntity.status(ex.getStatus()).body(Map.of(
+                    "code", ex.getStatus().value(), "message", ex.getMessage()));
+        }
     }
 
     @GetMapping("/history")
