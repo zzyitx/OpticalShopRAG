@@ -41,6 +41,10 @@ watch(
     if (messages !== previous) {
       start.value = Math.max(0, length - batchSize);
       lastScrollTop = 0;
+    } else if (!followLatest) {
+      // 本地发送会追加尚无任务编号的待答占位。重连补入回答或停止时移除占位都应保留回看位置。
+      const latest = messages.at(-1);
+      if (latest?.status !== 'pending' || latest.generationId) return;
     }
     followLatest = true;
     anchor = undefined;

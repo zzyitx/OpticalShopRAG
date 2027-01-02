@@ -56,6 +56,7 @@ async function openHistory(page: Page, admin: boolean, empty = false) {
       return ok(['A', 'B'].map(id => ({ conversationId: id, title: `会话${id}`, status: 'ACTIVE' })));
     }
     if (pathname.endsWith('/admin/users/list')) return ok({ content: [{ userId: 2, username: '用户乙' }] });
+    if (pathname.endsWith('/chat/websocket-token')) return ok({ cmdToken: 'test' });
     if (pathname.endsWith('/conversation')) {
       if (searchParams.has('start_date')) return ok([]);
       const long = searchParams.has('userid') || searchParams.get('conversationId') === 'B';
@@ -218,5 +219,50 @@ test('空列表首次发送，服务端分配会话编号后提问和回答仍�
   frame({ type: 'completion', status: 'finished' });
   await expect(page.getByText('首次回答', { exact: true })).toBeInViewport();
   await expect(page.getByText('首次提问', { exact: true })).toBeInViewport();
+  expect(errors).toEqual([]);
+});
+
+test('回看历史时，重连补入回答或停止空回答都不应跳回底部', async ({ page }) => {
+  const { frame, errors } = await openHistory(page, false);
+  const region = page.getByRole('region', { name: '消息列表' });
+  const readEarlier = async () => {
+    const first = page.locator('.vp-doc').first();
+    const text = (await first.locator('p').first().textContent())!;
+    await region.press('Home');
+    await expect(first.locator('p').first()).not.toHaveText(text);
+    const anchor = page.getByText(text, { exact: true });
+    await expect(anchor).toBeInViewport();
+    return anchor;
+  };
+
+  await page.route('**/chat/active-generation', route =>
+    route.fulfill({
+      json: {
+        code: 200,
+        data: {
+          generationId: 'restored',
+          conversationId: 'B',
+          question: '恢复的问题',
+          content: '恢复的回答',
+          status: 'COMPLETED'
+        }
+      }
+    })
+  );
+  const reading = await readEarlier();
+  frame({ type: 'connection', sessionId: 'reconnected' });
+  await expect(page.getByText('恢复的回答')).toBeVisible();
+  await expect.soft(reading).toBeInViewport();
+
+  const input = page.locator('.chat-input-shell textarea');
+  await input.fill('新问题');
+  await input.press('Enter');
+  await expect(page.getByText('新问题')).toBeInViewport();
+  frame({ type: 'start' });
+  const another = await readEarlier();
+  const stop = page.locator('.chat-input-shell button');
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  await expect(another).toBeInViewport();
   expect(errors).toEqual([]);
 });
