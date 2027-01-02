@@ -1,7 +1,7 @@
 package com.yizhaoqi.smartpai.service;
 
 import com.yizhaoqi.smartpai.model.DocumentVector;
-import com.yizhaoqi.smartpai.repository.DocumentVectorRepository;
+import com.yizhaoqi.smartpai.repository.DocumentChunkWriter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.tika.exception.TikaException;
@@ -39,7 +39,7 @@ public class ParseService {
             Pattern.compile("(?i)([?&]token=)[^&#\\s]*");
 
     @Autowired
-    private DocumentVectorRepository documentVectorRepository;
+    private DocumentChunkWriter documentChunkWriter;
 
     @Autowired
     private UsageQuotaService usageQuotaService;
@@ -301,6 +301,10 @@ public class ParseService {
      */
     private int saveChildChunks(String fileMd5, List<String> chunks,
             String userId, String orgTag, boolean isPublic, int startingChunkId, Integer pageNumber) {
+        if (chunks.isEmpty()) {
+            return startingChunkId;
+        }
+        List<DocumentVector> rows = new ArrayList<>(chunks.size());
         int currentChunkId = startingChunkId;
         for (String chunk : chunks) {
             currentChunkId++;
@@ -313,8 +317,9 @@ public class ParseService {
             vector.setUserId(userId);
             vector.setOrgTag(orgTag);
             vector.setPublic(isPublic);
-            documentVectorRepository.save(vector);
+            rows.add(vector);
         }
+        documentChunkWriter.insert(rows);
         logger.info("成功保存 {} 个子切片到数据库", chunks.size());
         return currentChunkId;
     }
