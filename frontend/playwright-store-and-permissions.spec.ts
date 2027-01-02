@@ -10,6 +10,8 @@ test.use({
   viewport: { width: 1600, height: 1000 }
 });
 
+const billListUrl = /\/store\/sales-bills(?:\?.*)?$/;
+
 const bill = {
   id: 1,
   billNo: '模拟单甲',
@@ -198,10 +200,104 @@ async function openSales(page: Page) {
   await expect(page.getByPlaceholder('客户姓名')).toBeVisible();
 }
 
+const sampleBills = Array.from({ length: 41 }, (_, i) => ({ ...bill, id: i + 1, billNo: `分页单${i + 1}` }));
+
+function billPage(page: number, totalElements = sampleBills.length) {
+  const content = sampleBills.slice(page * 20, Math.min((page + 1) * 20, totalElements));
+  return { page, size: 20, totalElements, content };
+}
+
+test('销售账单按页查询，迟到的第二页不能覆盖末页，末页可编辑', async ({ page }) => {
+  const delay = holdResponse();
+  const pages: string[] = [];
+  await page.route(billListUrl, async route => {
+    const { search, searchParams } = new URL(route.request().url());
+    pages.push(search);
+    const requested = Number(searchParams.get('page'));
+    if (requested === 1) await delay.pending;
+    await respond(route, billPage(requested));
+  });
+  await openSales(page);
+  await expect.poll(() => pages).toEqual(['?page=0&size=20']);
+  await expect(page.getByText('分页单20', { exact: true })).toBeVisible();
+  await expect(page.getByText('分页单21', { exact: true })).toHaveCount(0);
+  const pager = page.locator('.n-pagination');
+  await pager.getByText('2', { exact: true }).click();
+  await expect(page.getByText('正在加载销售账单')).toBeVisible();
+  await pager.getByText('3', { exact: true }).click();
+  await expect(page.getByText('分页单41')).toBeVisible();
+  const late = page.waitForResponse(billListUrl);
+  delay.release();
+  await (await late).finished();
+  await page.getByRole('button', { name: /^编\s*辑$/ }).click();
+  const sent = page.waitForRequest('**/store/sales-bills/41');
+  await page.getByRole('button', { name: '保存修改' }).click();
+  expect((await sent).method()).toBe('PUT');
+  await expect(page.getByText('分页单41')).toBeVisible();
+  expect(pages).toEqual(['?page=0&size=20', '?page=1&size=20', '?page=2&size=20', '?page=2&size=20']);
+});
+
+test('仅销售权限翻页失败重试原页，超出末页后自动回到有效页', async ({ page }) => {
+  await page.route('**/users/me', route =>
+    respond(route, { id: 11, username: '查账', role: 'USER', permissions: ['store.sales-bill.view'] })
+  );
+  const pages: number[] = [];
+  await page.route(billListUrl, route => {
+    const requested = Number(new URL(route.request().url()).searchParams.get('page'));
+    pages.push(requested);
+    if (pages.length === 2) return route.fulfill({ json: { code: 500, message: '翻页失败' } });
+    return respond(route, billPage(requested, pages.length >= 3 ? 21 : 41));
+  });
+  await page.goto('/#/store', { waitUntil: 'domcontentloaded' });
+  await page.locator('.n-pagination').getByText('3', { exact: true }).click();
+  await expect(page.getByText('销售账单加载失败')).toBeVisible();
+  await page.getByRole('button', { name: /^重\s*试$/ }).click();
+  await expect(page.getByText('分页单21')).toBeVisible();
+  await expect(page.getByText('分页单41')).toHaveCount(0);
+  expect(pages).toEqual([0, 2, 2, 1]);
+});
+
+test('旧服务返回完整数组时可本地翻到最后一单，导入成功后从首页重新取数', async ({ page }) => {
+  let calls = 0;
+  await page.route(billListUrl, route => {
+    calls += 1;
+    return respond(route, calls === 1 ? sampleBills : [bill]);
+  });
+  await page.route('**/store/sales-bills/import', route =>
+    respond(route, { successCount: 1, failureCount: 0, errors: [] })
+  );
+  await openSales(page);
+  await expect(page.getByText('分页单1', { exact: true })).toBeVisible();
+  await expect(page.getByText('分页单41')).toHaveCount(0);
+  await page.locator('.n-pagination').getByText('3', { exact: true }).click();
+  await expect(page.getByText('分页单41')).toBeVisible();
+  expect(calls).toBe(1);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: 'a.csv', mimeType: 'text/csv', buffer: Buffer.from('A') });
+  await expect(page.getByText(bill.billNo)).toBeVisible();
+  await expect(page.locator('.n-pagination')).toHaveCount(0);
+  expect(calls).toBe(2);
+});
+
+test('旧服务刷新后末页消失时复用刚收到的完整数组', async ({ page }) => {
+  let calls = 0;
+  await page.route(billListUrl, route => {
+    calls += 1;
+    return respond(route, calls === 1 ? sampleBills : [bill]);
+  });
+  await openSales(page);
+  await page.locator('.n-pagination').getByText('3', { exact: true }).click();
+  await expect(page.getByText('分页单41')).toBeVisible();
+  await page.getByRole('button', { name: /^刷\s*新$/ }).click();
+  await expect(page.getByText(bill.billNo)).toBeVisible();
+  expect(calls).toBe(2);
+});
+
 test('商品和库存不预取账单，首次销售加载中来回切页只请求一次，空列表也可复用', async ({ page }) => {
   const delay = holdResponse();
   let calls = 0;
-  await page.route('**/store/sales-bills', async route => {
+  await page.route(billListUrl, async route => {
     calls += 1;
     await delay.pending;
     await respond(route, []);
@@ -246,7 +342,7 @@ test('无商品权限时优先显示库存，进入销售后才加载账单', as
     })
   );
   let calls = 0;
-  await page.route('**/store/sales-bills', route => {
+  await page.route(billListUrl, route => {
     calls += 1;
     return respond(route, [bill]);
   });
@@ -263,7 +359,7 @@ test('仅有销售查看权时默认加载账单，失败可重试，刷新重�
     respond(route, { id: 11, username: '查账', role: 'USER', permissions: ['store.sales-bill.view'] })
   );
   let calls = 0;
-  await page.route('**/store/sales-bills', route => {
+  await page.route(billListUrl, route => {
     calls += 1;
     if (calls === 1) return route.fulfill({ json: { code: 500, message: '读取失败' } });
     return respond(route, [{ ...bill, billNo: `刷新单${calls}` }]);
@@ -279,7 +375,7 @@ test('仅有销售查看权时默认加载账单，失败可重试，刷新重�
 test('在其他页导入后重新打开销售才更新列表，较早的账单响应不能覆盖导入结果', async ({ page }) => {
   const delay = holdResponse();
   let calls = 0;
-  await page.route('**/store/sales-bills', async route => {
+  await page.route(billListUrl, async route => {
     calls += 1;
     if (calls === 1) {
       await delay.pending;
@@ -305,7 +401,7 @@ test('在其他页导入后重新打开销售才更新列表，较早的账单�
   expect(calls).toBe(1);
   await page.getByText('销售账单', { exact: true }).click();
   await expect(page.getByText('已导入单')).toBeVisible();
-  const late = page.waitForResponse('**/store/sales-bills');
+  const late = page.waitForResponse(billListUrl);
   delay.release();
   await (await late).finished();
   await page.getByText('客户历史', { exact: true }).click();
@@ -318,7 +414,7 @@ test('保存后等待新的列表，首次加载的旧响应不能提前结束�
   const old = holdResponse();
   const fresh = holdResponse();
   let calls = 0;
-  await page.route('**/store/sales-bills', async route => {
+  await page.route(billListUrl, async route => {
     if (route.request().method() !== 'GET') return route.fallback();
     calls += 1;
     const first = calls === 1;
@@ -330,7 +426,7 @@ test('保存后等待新的列表，首次加载的旧响应不能提前结束�
   const save = page.getByRole('button', { name: '保存账单' });
   await save.click();
   await expect.poll(() => calls).toBe(2);
-  const late = page.waitForResponse('**/store/sales-bills');
+  const late = page.waitForResponse(billListUrl);
   old.release();
   await (await late).finished();
   await expect(page.getByText('正在加载销售账单')).toBeVisible();
@@ -383,7 +479,7 @@ for (const action of ['取消编辑', '保存修改']) {
 test('含出库明细的销售账单双击保存只发送一次请求', async ({ page }) => {
   const delay = holdResponse();
   const posts: unknown[] = [];
-  await page.route('**/store/sales-bills', async route => {
+  await page.route(billListUrl, async route => {
     if (route.request().method() === 'GET') return route.fallback();
     posts.push(route.request().postDataJSON());
     await delay.pending;
@@ -470,7 +566,7 @@ test('只有模板下载权限时不提示缺少经营台权限', async ({ page 
   await page.goto('/#/store', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('button', { name: 'Excel 模板' })).toBeVisible();
   await expect(page.getByText(/尚未获得眼镜店经营台权限/)).toHaveCount(0);
-  expect((await page.requests()).filter(request => request.url().endsWith('/store/sales-bills'))).toHaveLength(0);
+  expect((await page.requests()).filter(request => billListUrl.test(request.url()))).toHaveLength(0);
 });
 
 // 同一路由的参数变化会刷新用户资料，同时保留当前经营台实例。
@@ -515,6 +611,37 @@ test('销售加载中撤权后返回商品页，迟到的响应不妨碍重新�
   await sales.click();
   await expect(page.getByText('新授权账单')).toBeVisible();
   expect(calls).toBe(2);
+});
+
+test('从第二页重新获得销售权限或更换账号时回到第一页，改昵称保留页码', async ({ page }) => {
+  const pages: string[] = [];
+  await page.route(billListUrl, route => {
+    const requested = new URL(route.request().url()).searchParams.get('page');
+    pages.push(requested ?? '');
+    return respond(route, billPage(Number(requested)));
+  });
+  const rights = ['store.sales-bill.view'];
+  const change = await openStoreWithPermissions(page, rights);
+  const second = page.locator('.n-pagination').getByText('2', { exact: true });
+  const firstBill = page.getByText('分页单1', { exact: true });
+  const secondPageBill = page.getByText('分页单21', { exact: true });
+  await second.click();
+  await expect(secondPageBill).toBeVisible();
+  await change('仅修改昵称', rights);
+  await expect(secondPageBill).toBeVisible();
+  expect(pages).toEqual(['0', '1']);
+
+  await change('暂停销售', ['store.dashboard.view']);
+  await expect(page.getByText('销售账单', { exact: true })).toHaveCount(0);
+  await change('再次授权', rights);
+  await expect.poll(() => pages).toEqual(['0', '1', '0']);
+  await expect(firstBill).toBeVisible();
+  await second.click();
+  await expect(secondPageBill).toBeVisible();
+  await change('切换查账人', rights, 22);
+  await expect.poll(() => pages).toEqual(['0', '1', '0', '1', '0']);
+  await expect(firstBill).toBeVisible();
+  await expect(secondPageBill).toHaveCount(0);
 });
 
 test('销售权限恢复和更换账号都会重取账单，清除旧客户资料', async ({ page }) => {

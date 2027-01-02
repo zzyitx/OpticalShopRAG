@@ -72,6 +72,11 @@ const dashboard = ref(emptyDashboard);
 const products = ref<StoreProductView[]>([]);
 const stocks = ref<StoreStockView[]>([]);
 const bills = ref<StoreSalesBillView[]>([]);
+const billPageSize = 20;
+const billPage = ref(1);
+const billTotal = ref(0);
+let legacyBills: StoreSalesBillView[] | null = null;
+let billVersion = 0;
 const billState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle');
 const loadingVisibleBills = computed(() => activeTab.value === 'sales-bills' && billState.value === 'loading');
 let storeVersion = 0;
@@ -223,19 +228,44 @@ function initialTab() {
   return storeTabs.value[0] ?? '';
 }
 
-async function loadSalesBills() {
+function changeBillPage(page: number) {
+  billPage.value = page;
+  billState.value = 'idle';
+  return loadSalesBills();
+}
+
+async function loadSalesBills(): Promise<void> {
   if (!canViewSalesBills.value || activeTab.value !== 'sales-bills') return;
   // 切回销售页时复用在途请求和成功的空列表。失败后允许重试。
   if (billState.value === 'loading' || billState.value === 'ready') return;
-  const version = storeVersion;
+  billVersion += 1;
+  const version = billVersion;
+  const pageIndex = billPage.value - 1;
   billState.value = 'loading';
-  const { error, data } = await fetchStoreSalesBills();
-  if (version !== storeVersion || !canViewSalesBills.value) return;
+  // 旧后端忽略分页参数并返回完整数组，翻页直接复用，避免重新下载或漏掉后续账单。
+  const { error, data } = legacyBills
+    ? { error: null, data: legacyBills }
+    : await fetchStoreSalesBills(pageIndex, billPageSize);
+  if (version !== billVersion || !canViewSalesBills.value) return;
   if (error || !data) {
     billState.value = 'failed';
     return;
   }
-  bills.value = data;
+  if (Array.isArray(data)) {
+    legacyBills = data;
+    billTotal.value = data.length;
+    bills.value = data.slice(pageIndex * billPageSize, (pageIndex + 1) * billPageSize);
+  } else {
+    billTotal.value = data.totalElements;
+    bills.value = data.content;
+  }
+  // 账单总数可能在两次请求间减少。末页消失时回到最后一页，空列表直接回首页。
+  const lastPage = Math.ceil(billTotal.value / billPageSize);
+  if (!lastPage) billPage.value = 1;
+  else if (billPage.value > lastPage) {
+    await changeBillPage(lastPage);
+    return;
+  }
   billState.value = 'ready';
 }
 
@@ -246,6 +276,9 @@ async function loadStoreData() {
   // 刷新或写入成功后旧列表及其在途响应都失效。隐藏的销售页等下次打开再取数。
   storeVersion += 1;
   const version = storeVersion;
+  billVersion += 1;
+  legacyBills = null;
+  billTotal.value = 0;
   bills.value = [];
   billState.value = 'idle';
   const sales = loadSalesBills();
@@ -372,6 +405,7 @@ async function saveBill() {
     if (access !== salesAccessVersion || response.error) return;
     window.$message?.success(id ? '账单已修改' : '账单已保存');
     resetBill();
+    if (!id) billPage.value = 1;
     await loadStoreData();
   } finally {
     if (access === salesAccessVersion) savingBill.value = false;
@@ -460,7 +494,10 @@ async function importBills(options: UploadCustomRequestOptions) {
   } else {
     window.$message?.success(`${rawFile.name} 导入完成，成功 ${data.successCount} 条`);
   }
-  if (data.successCount) await loadStoreData();
+  if (data.successCount) {
+    billPage.value = 1;
+    await loadStoreData();
+  }
 }
 
 // 路由参数变化会刷新用户资料，但不一定重新挂载经营台。只在身份或实际查看权限变化时失效。
@@ -478,6 +515,7 @@ watch(
     if (accountChanged || sales !== oldSales) {
       // 旧账号的保存和导入回调不能清空新草稿或带回旧客户信息。
       salesAccessVersion += 1;
+      billPage.value = 1;
       savingBill.value = false;
       resetBill();
       if (historyPhone.value) historyPhone.value = '';
@@ -653,6 +691,16 @@ onMounted(loadStoreData);
               <NButton size="small" :disabled="savingBill" @click="billItems.splice(index, 1)">移除</NButton>
             </NSpace>
           </NCard>
+          <NSpace v-if="billTotal > billPageSize" class="mt-12px" align="center" justify="space-between">
+            <span>共 {{ billTotal }} 张账单</span>
+            <NPagination
+              :page="billPage"
+              :page-size="billPageSize"
+              :item-count="billTotal"
+              :page-slot="5"
+              @update:page="changeBillPage"
+            />
+          </NSpace>
           <div v-if="billState === 'loading'" class="mt-12px flex-center" role="status">
             <NSpin size="small" description="正在加载销售账单" />
           </div>

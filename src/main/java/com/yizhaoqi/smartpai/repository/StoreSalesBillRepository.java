@@ -1,7 +1,10 @@
 package com.yizhaoqi.smartpai.repository;
 
 import com.yizhaoqi.smartpai.model.StoreSalesBill;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -12,8 +15,17 @@ import java.util.List;
 
 public interface StoreSalesBillRepository extends JpaRepository<StoreSalesBill, Long> {
 
-    List<StoreSalesBill> findAllByOrderByPurchaseDateDescCreatedAtDesc();
+    @Query("select bill.id from StoreSalesBill bill")
+    Page<Long> findBillIds(Pageable pageable);
 
+    @EntityGraph(attributePaths = "items")
+    List<StoreSalesBill> findByIdIn(List<Long> ids, Sort sort);
+
+    @Override
+    @EntityGraph(attributePaths = "items")
+    List<StoreSalesBill> findAll(Sort sort);
+
+    @EntityGraph(attributePaths = "items")
     List<StoreSalesBill> findByCustomerPhoneOrderByPurchaseDateDescCreatedAtDesc(String customerPhone);
 
     @Query("""

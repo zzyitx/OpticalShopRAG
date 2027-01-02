@@ -51,6 +51,13 @@ export interface StoreSalesBillView extends StoreSalesBillFields {
   items: StoreSalesBillItemView[];
 }
 
+interface StoreSalesBillPage {
+  content: StoreSalesBillView[];
+  totalElements: number;
+  page: number;
+  size: number;
+}
+
 export interface StoreSalesBillItemView {
   id: number | null;
   productSku: string;
@@ -162,8 +169,8 @@ export function fetchStoreStocks() {
   return request<StoreStockView[]>({ url: '/store/inventory/stocks' });
 }
 
-export function fetchStoreSalesBills() {
-  return request<StoreSalesBillView[]>({ url: '/store/sales-bills' });
+export function fetchStoreSalesBills(page: number, size: number) {
+  return request<StoreSalesBillPage | StoreSalesBillView[]>({ url: '/store/sales-bills', params: { page, size } });
 }
 
 export function fetchStoreInbounds() {

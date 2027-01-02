@@ -9,6 +9,8 @@ import com.yizhaoqi.smartpai.model.StoreProduct;
 import com.yizhaoqi.smartpai.repository.StoreSalesBillChangeLogRepository;
 import com.yizhaoqi.smartpai.repository.StoreSalesBillRepository;
 import com.yizhaoqi.smartpai.repository.StoreProductRepository;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +29,7 @@ import java.util.List;
 public class StoreSalesBillService {
 
     private static final DateTimeFormatter BILL_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final Sort BILL_ORDER = Sort.by(Sort.Direction.DESC, "purchaseDate", "createdAt", "id");
 
     private final StoreSalesBillRepository salesBillRepository;
     private final StoreSalesBillChangeLogRepository changeLogRepository;
@@ -80,11 +83,23 @@ public class StoreSalesBillService {
 
     @Transactional(readOnly = true)
     public List<SalesBillView> listBills() {
-        // 列表以购买日期倒序为主，创建时间倒序兜底，便于门店按最近成交快速核对账单。
-        return salesBillRepository.findAllByOrderByPurchaseDateDescCreatedAtDesc()
-                .stream()
-                .map(this::toView)
-                .toList();
+        return salesBillRepository.findAll(BILL_ORDER).stream().map(this::toView).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public SalesBillPage listBillPage(Integer page, Integer size) {
+        int pageIndex = page == null ? 0 : Math.max(0, page);
+        int pageSize = size == null || size <= 0 ? 20 : Math.min(size, 100);
+        var request = PageRequest.of(pageIndex, pageSize, BILL_ORDER);
+        if (request.getOffset() > Integer.MAX_VALUE) {
+            throw new CustomException("STORE_SALES_BILL_PAGE_OUT_OF_RANGE", HttpStatus.BAD_REQUEST);
+        }
+
+        // 先在数据库按账单分页，再一次取齐本页明细。IN 不保证顺序，两次查询按同一规则排序。
+        var ids = salesBillRepository.findBillIds(request);
+        List<SalesBillView> content = ids.isEmpty() ? List.of()
+                : salesBillRepository.findByIdIn(ids.getContent(), BILL_ORDER).stream().map(this::toView).toList();
+        return new SalesBillPage(content, ids.getTotalElements(), pageIndex, pageSize);
     }
 
     @Transactional(readOnly = true)
@@ -342,6 +357,9 @@ public class StoreSalesBillService {
                     false
             );
         }
+    }
+
+    public record SalesBillPage(List<SalesBillView> content, long totalElements, int page, int size) {
     }
 
     public record SalesBillView(
