@@ -53,14 +53,22 @@ const canCreateSalesBill = computed(() => authStore.hasPermission('store.sales-b
 const canUpdateSalesBill = computed(() => authStore.hasPermission('store.sales-bill.update'));
 const canImportSalesBills = computed(() => authStore.hasPermission('store.sales-bill.import'));
 const canDownloadTemplate = computed(() => authStore.hasPermission('store.sales-bill.template.download'));
-const hasStoreTabs = computed(() => canViewProducts.value || canViewInventory.value || canViewSalesBills.value);
+// 与下方页签顺序一致，仅有销售查看权限时首屏就需要账单。
+const storeTabs = computed(() => {
+  const tabs: string[] = [];
+  if (canViewProducts.value) tabs.push('products');
+  if (canViewInventory.value) tabs.push('inventory', 'inbound', 'outbound');
+  if (canViewSalesBills.value) tabs.push('sales-bills', 'customer-history');
+  return tabs;
+});
 const activeTab = ref<string>(initialTab());
-const dashboard = ref<StoreDashboardView>({
+const emptyDashboard: StoreDashboardView = {
   productCount: 0,
   riskStockCount: 0,
   todayBillCount: 0,
   todayActualAmount: 0
-});
+};
+const dashboard = ref(emptyDashboard);
 const products = ref<StoreProductView[]>([]);
 const stocks = ref<StoreStockView[]>([]);
 const bills = ref<StoreSalesBillView[]>([]);
@@ -78,6 +86,7 @@ let changesVersion = 0;
 let historyQueried = false;
 const editingBillId = ref<number | null>(null);
 const savingBill = ref(false);
+let salesAccessVersion = 0;
 const importFailures = ref<{ id: string; fileName: string; result: StoreImportResult }[]>([]);
 
 const productForm = reactive({
@@ -210,11 +219,8 @@ const ledgerColumns: DataTableColumns<StoreLedgerView> = [
   { title: '变动后', key: 'quantityAfter', width: 80 }
 ];
 
-// 与下方页签顺序一致，仅有销售查看权限时首屏就需要账单。
 function initialTab() {
-  if (canViewProducts.value) return 'products';
-  if (canViewInventory.value) return 'inventory';
-  return 'sales-bills';
+  return storeTabs.value[0] ?? '';
 }
 
 async function loadSalesBills() {
@@ -353,6 +359,7 @@ async function saveBill() {
   // 一次新建对应一次出库。请求未完成前禁止重复提交或切换正在编辑的账单。
   if (savingBill.value || billItemForm.value.productSku) return;
   const id = editingBillId.value;
+  const access = salesAccessVersion;
   savingBill.value = true;
   try {
     const response = id
@@ -362,12 +369,12 @@ async function saveBill() {
           items: billItems.value,
           autoOutbound: autoOutbound.value
         });
-    if (response.error) return;
+    if (access !== salesAccessVersion || response.error) return;
     window.$message?.success(id ? '账单已修改' : '账单已保存');
     resetBill();
     await loadStoreData();
   } finally {
-    savingBill.value = false;
+    if (access === salesAccessVersion) savingBill.value = false;
   }
 }
 
@@ -441,8 +448,9 @@ async function importBills(options: UploadCustomRequestOptions) {
   options.onProgress({ percent: 0 });
   const formData = new FormData();
   formData.append('file', rawFile);
+  const access = salesAccessVersion;
   const { error, data } = await fetchImportStoreSalesBills(formData);
-  if (error || !data) {
+  if (access !== salesAccessVersion || error || !data) {
     options.onError();
     return;
   }
@@ -454,6 +462,41 @@ async function importBills(options: UploadCustomRequestOptions) {
   }
   if (data.successCount) await loadStoreData();
 }
+
+// 路由参数变化会刷新用户资料，但不一定重新挂载经营台。只在身份或实际查看权限变化时失效。
+watch(
+  [
+    () => authStore.sessionVersion,
+    () => authStore.userInfo.id,
+    canViewSalesBills,
+    canViewProducts,
+    canViewInventory,
+    canViewDashboard
+  ],
+  ([session, id, sales], [oldSession, oldId, oldSales]) => {
+    const accountChanged = session !== oldSession || id !== oldId;
+    if (accountChanged || sales !== oldSales) {
+      // 旧账号的保存和导入回调不能清空新草稿或带回旧客户信息。
+      salesAccessVersion += 1;
+      savingBill.value = false;
+      resetBill();
+      if (historyPhone.value) historyPhone.value = '';
+      else clearHistory();
+      importFailures.value = [];
+    }
+    if (accountChanged || !canViewDashboard.value) dashboard.value = emptyDashboard;
+    if (accountChanged || !canViewProducts.value) products.value = [];
+    if (accountChanged || !canViewInventory.value) {
+      stocks.value = [];
+      inbounds.value = [];
+      outbounds.value = [];
+      ledgers.value = [];
+    }
+    // 同账号保留仍可访问的页签。失去当前权限后先切到合法页签，再按新权限请求数据。
+    if (accountChanged || !storeTabs.value.includes(activeTab.value)) activeTab.value = initialTab();
+    return loadStoreData();
+  }
+);
 
 onMounted(loadStoreData);
 </script>
@@ -500,7 +543,7 @@ onMounted(loadStoreData);
       </NGi>
     </NGrid>
 
-    <NCard v-if="hasStoreTabs" :bordered="false" size="small" class="card-wrapper">
+    <NCard v-if="storeTabs.length" :bordered="false" size="small" class="card-wrapper">
       <NTabs v-model:value="activeTab" type="line" animated>
         <NTabPane v-if="canViewProducts" name="products" tab="商品档案">
           <NGrid v-if="canCreateProduct" responsive="screen" cols="1 s:2 m:3 l:6" :x-gap="8" :y-gap="8">

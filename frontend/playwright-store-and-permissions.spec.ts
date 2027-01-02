@@ -473,6 +473,109 @@ test('只有模板下载权限时不提示缺少经营台权限', async ({ page 
   expect((await page.requests()).filter(request => request.url().endsWith('/store/sales-bills'))).toHaveLength(0);
 });
 
+// 同一路由的参数变化会刷新用户资料，同时保留当前经营台实例。
+async function openStoreWithPermissions(page: Page, permissions: string[]) {
+  let account = { id: 11, username: '门店用户', role: 'USER', permissions };
+  await page.route('**/users/me', route => respond(route, account));
+  await page.goto('/#/store', { waitUntil: 'domcontentloaded' });
+  return async (name: string, rights: string[], id = account.id) => {
+    account = { ...account, id, username: name, permissions: rights };
+    await page.evaluate(value => {
+      location.hash = `#/store?user=${value}`;
+    }, name);
+    await expect(page.getByRole('button', { name })).toBeVisible();
+  };
+}
+
+test('销售加载中撤权后返回商品页，迟到的响应不妨碍重新授权后查账', async ({ page }) => {
+  const delay = holdResponse();
+  const list = /\/store\/sales-bills(?:\?.*)?$/;
+  let calls = 0;
+  await page.route(list, async route => {
+    calls += 1;
+    const first = calls === 1;
+    if (first) await delay.pending;
+    return respond(route, [{ ...bill, billNo: first ? '旧授权账单' : '新授权账单' }]);
+  });
+  const rights = ['store.product.view', 'store.inventory.view'];
+  const withSales = [...rights, 'store.sales-bill.view'];
+  const change = await openStoreWithPermissions(page, withSales);
+  const sales = page.getByText('销售账单', { exact: true });
+  await sales.click();
+  await expect.poll(() => calls).toBe(1);
+  await change('撤销销售', rights);
+  await expect(sales).toHaveCount(0);
+  const late = page.waitForResponse(list);
+  delay.release();
+  await (await late).finished();
+  await expect(page.getByText('测试镜片')).toBeVisible();
+  await expect(page.locator('.store-toolbar .n-button--loading')).toHaveCount(0);
+  await change('恢复销售', withSales);
+  expect(calls).toBe(1);
+  await sales.click();
+  await expect(page.getByText('新授权账单')).toBeVisible();
+  expect(calls).toBe(2);
+});
+
+test('销售权限恢复和更换账号都会重取账单，清除旧客户资料', async ({ page }) => {
+  let calls = 0;
+  await page.route(/\/store\/sales-bills(?:\?.*)?$/, route => {
+    calls += 1;
+    return respond(route, [{ ...bill, billNo: `门店账单${calls}`, customerName: '另一客户' }]);
+  });
+  const rights = ['store.sales-bill.view', 'store.sales-bill.update'];
+  const change = await openStoreWithPermissions(page, rights);
+  await expect(page.getByText('门店账单1')).toBeVisible();
+  await page.getByRole('button', { name: '修改记录' }).click();
+  await page
+    .getByRole('row')
+    .filter({ hasText: '客户甲' })
+    .getByRole('button', { name: /^编\s*辑$/ })
+    .click();
+  await expect(page.getByPlaceholder('客户姓名')).toHaveValue('客户甲');
+  await change('停止查账', ['store.dashboard.view']);
+  await expect(page.getByText('销售账单', { exact: true })).toHaveCount(0);
+  await change('重新查账', rights);
+  await expect(page.getByText('门店账单2')).toBeVisible();
+  await expect(page.getByPlaceholder('客户姓名')).toHaveCount(0);
+  await page.getByText('客户历史', { exact: true }).click();
+  await expect(page.getByPlaceholder('输入手机号')).toHaveValue('');
+  await expect(page.getByText('客户甲')).toHaveCount(0);
+  await page.getByText('销售账单', { exact: true }).click();
+  await expect(page.getByText('门店账单2')).toBeVisible();
+  await change('只改昵称', rights);
+  expect(calls).toBe(2);
+  await change('另一账号', rights, 22);
+  await expect(page.getByText('门店账单3')).toBeVisible();
+  expect(calls).toBe(3);
+});
+
+test('换账号后可以立即录入，旧账号的保存结果不能重置新草稿', async ({ page }) => {
+  const delay = holdResponse();
+  await page.route('**/store/sales-bills', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await delay.pending;
+    return respond(route, {});
+  });
+  const rights = ['store.sales-bill.view', 'store.sales-bill.create'];
+  const change = await openStoreWithPermissions(page, rights);
+  const customer = page.getByPlaceholder('客户姓名');
+  await customer.fill('甲账号草稿');
+  const saving = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/store/sales-bills'));
+  await page.getByRole('button', { name: '保存账单' }).click();
+  const request = await saving;
+  await change('新账号', rights, 22);
+  await expect(customer).toBeEnabled();
+  await expect(customer).toHaveValue('');
+  await customer.fill('乙账号草稿');
+  const late = page.waitForResponse(response => response.request() === request);
+  delay.release();
+  await (await late).finished();
+  await page.getByText('客户历史', { exact: true }).click();
+  await page.getByText('销售账单', { exact: true }).click();
+  await expect(customer).toHaveValue('乙账号草稿');
+});
+
 test('客户历史切换后不再显示旧客户的修改记录，编辑自动转到销售页', async ({ page }) => {
   await page.route('**/store/sales-bills/1/changes', route =>
     respond(route, [{ billId: 1, billNo: '模拟单甲', beforeSnapshot: '甲修改前', afterSnapshot: '甲修改后' }])
