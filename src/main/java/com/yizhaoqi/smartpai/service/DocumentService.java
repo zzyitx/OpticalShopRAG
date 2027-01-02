@@ -38,7 +38,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -49,15 +48,24 @@ import java.util.concurrent.TimeUnit;
 public class DocumentService {
 
     public record PdfSinglePagePreview(byte[] content, boolean cacheHit) {}
-    private record InMemoryPdfPreviewCache(byte[] content, long expiresAtMillis) {}
 
     private static final Logger logger = LoggerFactory.getLogger(DocumentService.class);
     private static final String PDF_SINGLE_PAGE_CACHE_PREFIX = "preview:pdf:single-page:";
-    private static final long PDF_SINGLE_PAGE_CACHE_TTL_MINUTES = 30;
-    private static final long PDF_SINGLE_PAGE_CACHE_TTL_MILLIS = TimeUnit.MINUTES.toMillis(PDF_SINGLE_PAGE_CACHE_TTL_MINUTES);
+    private static final long DEFAULT_PDF_CACHE_BYTES = 32L * 1024 * 1024;
+    private static final int DEFAULT_PDF_CACHE_PAGES = 1024;
     private static final String LEGACY_COMPLETED_WITHOUT_USAGE_MESSAGE = "历史数据未统计实际 Tokens，可按需重试以回写实际向量化结果";
     private static final String LEGACY_FAILED_MESSAGE = "历史向量化结果缺失，可点击重试向量化重新处理";
-    private static final Map<String, InMemoryPdfPreviewCache> PDF_SINGLE_PAGE_LOCAL_CACHE = new ConcurrentHashMap<>();
+    private final PdfPreviewCache localPdfPreviewCache;
+
+    public DocumentService() {
+        this(DEFAULT_PDF_CACHE_BYTES, DEFAULT_PDF_CACHE_PAGES);
+    }
+
+    @Autowired
+    DocumentService(@Value("${file.preview.pdf.local-cache.max-bytes:" + DEFAULT_PDF_CACHE_BYTES + "}") long maxBytes,
+                    @Value("${file.preview.pdf.local-cache.max-entries:" + DEFAULT_PDF_CACHE_PAGES + "}") int maxEntries) {
+        localPdfPreviewCache = new PdfPreviewCache(maxBytes, maxEntries, System::nanoTime);
+    }
 
     @Autowired
     private FileUploadRepository fileUploadRepository;
@@ -491,18 +499,18 @@ public class DocumentService {
         String fileMd5 = fileUpload.getFileMd5();
         logger.info("生成 PDF 单页预览: fileMd5={}, pageNumber={}", fileMd5, pageNumber);
 
-        try {
-            String cacheKey = buildPdfSinglePageCacheKey(fileMd5, pageNumber);
-            byte[] localPreview = getLocalPdfSinglePagePreview(cacheKey);
-            if (localPreview != null) {
-                logger.info("命中 PDF 单页预览本地缓存: fileMd5={}, pageNumber={}, previewSize={}",
-                        fileMd5, pageNumber, localPreview.length);
-                return new PdfSinglePagePreview(localPreview, true);
-            }
+        String cacheKey = buildPdfSinglePageCacheKey(fileMd5, pageNumber);
+        byte[] localPreview = localPdfPreviewCache.get(cacheKey);
+        if (localPreview != null) {
+            logger.info("命中 PDF 单页预览本地缓存: fileMd5={}, pageNumber={}, previewSize={}",
+                    fileMd5, pageNumber, localPreview.length);
+            return new PdfSinglePagePreview(localPreview, true);
+        }
 
+        try (var load = localPdfPreviewCache.beginLoad(cacheKey)) {
             byte[] cachedPreview = getCachedPdfSinglePagePreview(cacheKey);
             if (cachedPreview != null) {
-                cacheLocalPdfSinglePagePreview(cacheKey, cachedPreview);
+                load.putIfCurrent(cachedPreview);
                 logger.info("命中 PDF 单页预览缓存: fileMd5={}, pageNumber={}, previewSize={}",
                         fileMd5, pageNumber, cachedPreview.length);
                 return new PdfSinglePagePreview(cachedPreview, true);
@@ -522,8 +530,9 @@ public class DocumentService {
                 singlePageDocument.save(outputStream);
 
                 byte[] previewBytes = outputStream.toByteArray();
-                cacheLocalPdfSinglePagePreview(cacheKey, previewBytes);
-                cachePdfSinglePagePreview(cacheKey, previewBytes);
+                if (load.putIfCurrent(previewBytes)) {
+                    cachePdfSinglePagePreview(cacheKey, previewBytes);
+                }
                 logger.info("成功生成 PDF 单页预览: fileMd5={}, pageNumber={}, previewSize={}",
                         fileMd5, pageNumber, outputStream.size());
                 return new PdfSinglePagePreview(previewBytes, false);
@@ -560,27 +569,6 @@ public class DocumentService {
         return PDF_SINGLE_PAGE_CACHE_PREFIX + fileMd5 + ":" + pageNumber;
     }
 
-    private byte[] getLocalPdfSinglePagePreview(String cacheKey) {
-        InMemoryPdfPreviewCache cached = PDF_SINGLE_PAGE_LOCAL_CACHE.get(cacheKey);
-        if (cached == null) {
-            return null;
-        }
-
-        if (cached.expiresAtMillis() <= System.currentTimeMillis()) {
-            PDF_SINGLE_PAGE_LOCAL_CACHE.remove(cacheKey);
-            return null;
-        }
-
-        return cached.content();
-    }
-
-    private void cacheLocalPdfSinglePagePreview(String cacheKey, byte[] previewBytes) {
-        PDF_SINGLE_PAGE_LOCAL_CACHE.put(
-                cacheKey,
-                new InMemoryPdfPreviewCache(previewBytes, System.currentTimeMillis() + PDF_SINGLE_PAGE_CACHE_TTL_MILLIS)
-        );
-    }
-
     private byte[] getCachedPdfSinglePagePreview(String cacheKey) {
         try {
             String normalizedValue = stringRedisTemplate.opsForValue().get(cacheKey);
@@ -605,26 +593,29 @@ public class DocumentService {
             stringRedisTemplate.opsForValue().set(
                     cacheKey,
                     encodedPreview,
-                    PDF_SINGLE_PAGE_CACHE_TTL_MINUTES,
+                    PdfPreviewCache.TTL_MINUTES,
                     TimeUnit.MINUTES
             );
             logger.debug("写入 PDF 单页预览缓存完成: cacheKey={}, encodedLength={}, ttlMinutes={}",
-                    cacheKey, encodedPreview.length(), PDF_SINGLE_PAGE_CACHE_TTL_MINUTES);
+                    cacheKey, encodedPreview.length(), PdfPreviewCache.TTL_MINUTES);
         } catch (Exception e) {
             logger.warn("写入 PDF 单页预览缓存失败: cacheKey={}, error={}", cacheKey, e.getMessage());
         }
     }
 
     private void invalidatePdfSinglePagePreviewCache(String fileMd5) {
+        String prefix = PDF_SINGLE_PAGE_CACHE_PREFIX + fileMd5 + ":";
         try {
-            PDF_SINGLE_PAGE_LOCAL_CACHE.keySet().removeIf(key -> key.startsWith(PDF_SINGLE_PAGE_CACHE_PREFIX + fileMd5 + ":"));
-            Set<String> cacheKeys = stringRedisTemplate.keys(PDF_SINGLE_PAGE_CACHE_PREFIX + fileMd5 + ":*");
+            Set<String> cacheKeys = stringRedisTemplate.keys(prefix + "*");
             if (cacheKeys != null && !cacheKeys.isEmpty()) {
                 stringRedisTemplate.delete(cacheKeys);
                 logger.info("删除 PDF 单页预览缓存: fileMd5={}, cacheCount={}", fileMd5, cacheKeys.size());
             }
         } catch (Exception e) {
             logger.warn("删除 PDF 单页预览缓存失败: fileMd5={}, error={}", fileMd5, e.getMessage());
+        } finally {
+            // 同时清理 Redis 删除期间拿到旧值的回填，即使 Redis 报错也不能保留本地页。
+            localPdfPreviewCache.invalidate(prefix);
         }
     }
 }
